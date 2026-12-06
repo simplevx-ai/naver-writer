@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>네이버 글쓰기 도우미</title>
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#03a94d">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<script src="updater.js"></script>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>✍️ 네이버 글쓰기 도우미</h1>
+    <span class="ver" id="ver"></span>
+    <span class="saved" id="saved">자동 저장</span>
+  </div>
+  <nav id="nav">
+    <button data-v="home">홈</button>
+    <button data-v="newpost">＋ 새 글</button>
+    <button data-v="posts">글 목록</button>
+    <button data-v="biz">사업체</button>
+    <button data-v="orig">내 원문·안내서</button>
+    <button data-v="skills">인기 글 분석</button>
+    <button data-v="facts">숫자 창고</button>
+    <button data-v="stats">성과</button>
+    <button data-v="rules">규칙·백업</button>
+  </nav>
+</header>
+<main id="main"></main>
+<div id="toast"></div>
+<div id="modal"></div>
+<script src="app.js"></script>
+</body>
+</html>
