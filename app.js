@@ -1,6 +1,6 @@
 'use strict';
 /* 네이버 글쓰기 도우미 — 클로드는 자료 조사·기획·초안, 사람은 사실 입력·승인·검수·발행 */
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const LS_KEY = 'ngw_state_v1';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -29,22 +29,14 @@ const NUM_RULE = `[숫자 검증 규칙 — 예외 없음]
 7. 실제 작업하지 않은 내용을 경험한 것처럼 작성하지 않는다.`;
 
 const HUMAN_CHECKS = [
-  ['real', '실제 작업과 다른 내용이 없다'],
-  ['nums', '확인 안 된 숫자가 없다 (한글로 쓴 숫자 "두 시간" 같은 것도 봤다)'],
-  ['kw', '키워드를 억지로 반복하지 않았다'],
-  ['sim', '이전 글과 지나치게 비슷하지 않다'],
-  ['tone', '일반 AI 말투를 내 말투로 고쳤다'],
-  ['help', '고객에게 실제로 도움이 되는 내용이다'],
+  ['real', '실제 작업·지역·전화번호와 다른 내용이 없다'],
+  ['nums', '숫자가 맞다 (한글로 쓴 숫자 "두 시간"도 봤다)'],
   ['photo', '사진과 설명이 맞다'],
-  ['contact', '전화번호·지역·아파트 이름이 맞다']
+  ['tone', '내 말투로 읽힌다 (AI 말투·키워드 반복 없음)']
 ];
 const NAVER_CHECKS = [
-  ['login', '네이버 로그인은 내가 직접 했다'],
-  ['paste', '글을 네이버 글쓰기 화면에 내가 직접 붙여넣었다'],
-  ['photos', '사진을 표시된 자리에 직접 넣고, 주황색 표시 줄은 지웠다'],
-  ['tmp', '임시저장을 눌렀다'],
-  ['preview', '모바일 미리보기로 한 번 더 봤다'],
-  ['pub', '발행 버튼은 내가 직접 눌렀다']
+  ['self', '로그인·붙여넣기·발행 버튼은 내가 직접 했다'],
+  ['photos', '사진을 다 넣고 주황색 표시 줄을 지웠다']
 ];
 const STAGES = ['작업 전', '작업 중', '작업 후', '기타'];
 
@@ -61,6 +53,7 @@ function defaultState() {
     guide: { tv: '', sys: '' },
     skills: [],
     facts: [],
+    kw: { seed: '', bizId: 'tv', ai: '', tool: '', docs: {} },
     posts: [],
     stats: {},
     settings: { banned: DEFAULT_BANNED, aiNote: false,
@@ -86,6 +79,9 @@ function migrate(s) {
     if (!s.originals[b.id]) s.originals[b.id] = [{}, {}, {}];
     if (s.guide[b.id] === undefined) s.guide[b.id] = '';
   }
+  for (const k in d.kw) if (s.kw[k] === undefined) s.kw[k] = d.kw[k];
+  // v1.2.0: 7단계 → 4단계
+  (s.posts || []).forEach(p => { if (!p.v2) { p.step = { 1: 1, 2: 1, 3: 2, 4: 2, 5: 2, 6: 3, 7: 4 }[p.step || 1] || 1; p.v2 = true; } });
   return s;
 }
 let saveTimer;
@@ -173,6 +169,9 @@ let curPhotos = [];
 let postStep = 1;
 let statsMonth = thisMonth();
 let postFilter = '전체';
+let cpSeq = 0;
+let factsOpen = false;
+let splitT;
 
 /* ───────── 입력 칸 만들기 ───────── */
 function fld(label, path, o = {}) {
@@ -217,10 +216,10 @@ function aiBox(key, title, desc, resultPath, o = {}) {
 /* ───────── 그리기 ───────── */
 function render() {
   $$('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === view || (view === 'post' && b.dataset.v === 'posts')));
-  const V = { home: vHome, posts: vPosts, post: vPost, biz: vBiz, orig: vOrig, skills: vSkills, facts: vFacts, stats: vStats, rules: vRules };
+  const V = { home: vHome, posts: vPosts, post: vPost, biz: vBiz, orig: vOrig, skills: vSkills, facts: vRules, kw: vKw, stats: vStats, rules: vRules };
   $('#main').innerHTML = (V[view] || vHome)();
   updCounts();
-  if (view === 'post' && postStep === 2) drawPhotos();
+  if (view === 'post' && postStep === 1) drawPhotos();
   if (view === 'stats') statsTotals();
 }
 function updCounts() {
@@ -242,7 +241,6 @@ function buildStatus() {
     ['220줄 글쓰기 안내서 만들기', S.biz.every(b => lines(S.guide[b.id]) >= 150), S.biz.map(b => `${b.name} ${lines(S.guide[b.id])}줄`).join(' · '), 'orig'],
     ['나만의 글쓰기 스킬 만들기', S.skills.some(s => (s.result || '').trim()), `스킬 ${S.skills.filter(s => (s.result || '').trim()).length}개`, 'skills'],
     ['경쟁 인기 글 30개 분석', refsN >= 30, `${refsN}/30편`, 'skills'],
-    ['숫자 창고 채우기', S.facts.filter(f => f.value && (f.source || f.kind === '작업 기록')).length >= 5, `${S.facts.length}개`, 'facts'],
     ['첫 글 초안 쓰기', S.posts.some(p => (p.body || '').trim()), `글 ${S.posts.length}편`, 'posts'],
     ['검수 통과', S.posts.some(p => p.status !== '작성중'), '', 'posts'],
     ['네이버에 직접 발행', pub > 0, `발행 ${pub}편`, 'posts'],
@@ -266,14 +264,16 @@ function vHome() {
   return `
   <div class="card">
     <h2 style="margin-top:0">오늘 할 일</h2>
-    <div class="row"><button class="b pri big-btn" data-a="newPost">＋ 새 글 쓰기</button>
-    <span class="muted">현장 정보·사진만 넣으면, 클로드에게 줄 요청문은 프로그램이 만들어 줘요.</span></div>
+    <div class="row"><button class="b pri big-btn" data-a="newPost">＋ 현장 후기 쓰기</button>
+    <button class="b big-btn" data-a="newInfo">＋ 주제로 정보 글 쓰기</button>
+    <button class="b big-btn" data-a="go" data-x="kw">🔎 키워드 찾기</button></div>
+    <div class="muted">현장 정보나 주제만 넣으면, 클로드에게 줄 요청문은 프로그램이 만들어 줘요. 클로드 한 번에 <b>제목 5개·키워드 분석·글 구성·원고·해시태그</b>가 다 나와요.</div>
     <div class="legend"><span class="tag ai">🤖 클로드가 하는 일</span><span class="tag me">✍️ 내가 하는 일</span><span class="tag">⚙️ 프로그램이 자동으로</span></div>
   </div>
   <div class="grid2">
     <div class="card">
-      <h3>구축 순서 (${done}/10)</h3>
-      <div class="prog"><i style="width:${done * 10}%"></i></div>
+      <h3>처음 준비 (${done}/${st.length})</h3>
+      <div class="prog"><i style="width:${Math.round(done / st.length * 100)}%"></i></div>
       ${st.map((x, i) => `<div class="bstep ${x[1] ? 'done' : ''}"><div class="n">${x[1] ? '✓' : i + 1}</div><div class="t"><b>${x[0]}</b><div class="muted">${esc(x[2])}</div></div><button class="b sm" data-a="go" data-x="${x[3]}">열기</button></div>`).join('')}
     </div>
     <div>
@@ -385,9 +385,9 @@ function vSkills() {
 /* 숫자 창고 */
 function vFacts() {
   const old = d => d && (Date.now() - new Date(d).getTime()) > 365 * 864e5;
-  return `<h2>숫자 창고</h2>
-  <div class="note">AI가 <b>기억으로 쓴 숫자는 쓰지 않아요.</b> 글에는 ① 새 글의 현장 정보에 적은 숫자 ② 여기 적은 숫자만 들어갈 수 있어요. 그 밖의 숫자는 검수 단계에서 프로그램이 찾아서 막아요.</div>
-  <div class="card">
+  return `<details class="card" ${factsOpen ? 'open' : ''}><summary><b>숫자 창고 (자동 — 평소엔 안 열어도 돼요)</b> · ${S.facts.length}개</summary>
+  <div class="muted" style="margin:8px 0">검수에서 숫자 검사는 저절로 돌아가요. 글에 쓸 수 있는 숫자는 ① 현장 정보에 적은 숫자 ② 검수에서 [맞음]을 누른 숫자 ③ 여기 적은 공식 자료 숫자뿐이에요. 제조사·공공기관 숫자를 여러 글에 쓸 때만 여기 적으세요.</div>
+  <div>
     <div class="row" style="justify-content:space-between"><h3 style="margin:0">확인한 숫자 (${S.facts.length})</h3><button class="b pri" data-a="addFact">＋ 숫자 추가</button></div>
     <div class="tbl-wrap"><table>
       <tr><th>무엇</th><th>값</th><th>단위</th><th>종류</th><th>출처 (기관·제조사·주소)</th><th>기준일</th><th></th></tr>
@@ -403,7 +403,92 @@ function vFacts() {
       </tr>`).join('')}
     </table></div>
     <div class="muted" style="margin-top:8px">숫자 관리 규칙 — 실제 작업 시간: 작업 기록 / 제품 규격: 제조사 자료 / 법적 기준: 정부·공공기관 / 시장 통계: 출처와 기준일 표시 / 확인 못 한 숫자: 쓰지 않음</div>
-  </div>`;
+  </div></details>`;
+}
+
+/* 🔎 키워드 찾기 — 클로드는 후보만, 검색량은 네이버 키워드도구 숫자, 점수·등급은 프로그램 계산 */
+const kwKey = t => String(t || '').replace(/\s+/g, '').toLowerCase();
+const toNum = t => { t = String(t || '').trim(); if (/^<\s*10$/.test(t)) return 5; const n = +t.replace(/[,\s]/g, ''); return isFinite(n) && t !== '' ? n : null; };
+function parseTool(text) {
+  const out = [];
+  String(text || '').replace(/\r/g, '').split('\n').forEach(line => {
+    if (!line.trim()) return;
+    let c = line.split('\t'); if (c.length < 2) c = line.trim().split(/\s{2,}|\s*\|\s*/);
+    if (c.length < 2) { const m = line.trim().match(/^(.+?)\s+([<\d][\d,<\s]*)$/); if (m) c = [m[1], m[2]]; }
+    const word = (c[0] || '').trim(); if (!word || toNum(word) !== null || /연관\s*키워드|키워드$/.test(word)) return;
+    const nums = c.slice(1).map(toNum);
+    const n = nums.filter(x => x !== null);
+    if (!n.length) return;
+    const comp = c.map(x => x.trim()).find(x => /^(높음|중간|낮음)$/.test(x)) || '';
+    const vol = nums[0] !== null && nums[1] !== null && nums[1] !== undefined ? nums[0] + nums[1] : n[0];
+    out.push({ word, vol, pc: nums[0], mo: nums[1], comp });
+  });
+  return out;
+}
+function parseAiKw(text) {
+  const out = [];
+  String(text || '').split('\n').forEach(line => {
+    const m = line.match(/^\s*(?:\d+[.)]|[-*•])\s*(.+)$/); if (!m) return;
+    const [w, t] = m[1].replace(/\*\*/g, '').split(/\s*[|｜]\s*/);
+    if (w && w.trim().length >= 2 && w.trim().length <= 40) out.push({ word: w.trim(), type: (t || '').trim() });
+  });
+  return out;
+}
+function kwRows() {
+  const K = S.kw; const map = new Map();
+  parseAiKw(K.ai).forEach(r => map.set(kwKey(r.word), { word: r.word, type: r.type, vol: null, comp: '' }));
+  parseTool(K.tool).forEach(r => { const k = kwKey(r.word); const o = map.get(k) || { word: r.word, type: '키워드도구' }; Object.assign(o, { vol: r.vol, comp: r.comp }); map.set(k, o); });
+  const area = (bizOf(K.bizId).area || '') + ' 대구 경북 경산 구미 포항 수성 달서 북구 동구 서구 남구 중구 달성';
+  const regions = area.split(/[\s·,]+/).filter(x => x.length >= 2);
+  return [...map.values()].map(r => {
+    const docs = toNum(K.docs[kwKey(r.word)]);
+    const v = r.vol;
+    let vs = v == null ? 0 : v < 10 ? 5 : v < 100 ? 15 : v < 500 ? 25 : v < 2000 ? 35 : v < 10000 ? 45 : 50;
+    let cs, ratio = null;
+    if (docs != null && v) { ratio = docs / v; cs = ratio <= 0.5 ? 50 : ratio <= 1 ? 42 : ratio <= 3 ? 32 : ratio <= 10 ? 20 : 10; }
+    else cs = { 낮음: 40, 중간: 28, 높음: 16 }[r.comp] ?? 25;
+    const local = regions.some(x => r.word.includes(x));
+    const score = v == null ? null : Math.min(100, vs + cs + (local ? 5 : 0));
+    const grade = score == null ? '-' : score >= 80 ? 'S' : score >= 65 ? 'A' : score >= 50 ? 'B' : score >= 35 ? 'C' : 'D';
+    const long = (r.word.trim().split(/\s+/).length >= 3 || /방법|비용|가격|주의|차이|후기|추천|얼마|기간|순서|체크/.test(r.word)) && v != null && v >= 10 && v <= 2000;
+    return { ...r, docs, ratio, score, grade, local, long };
+  });
+}
+function kwTable(rows, o = {}) {
+  if (!rows.length) return '<div class="muted">아직 없어요.</div>';
+  return `<div class="tbl-wrap"><table><tr><th>키워드</th><th>분류</th><th>월간 검색수</th><th>광고 경쟁</th><th>블로그 문서 수 (선택)</th><th>점수</th><th>등급</th><th></th></tr>
+  ${rows.map(r => `<tr><td><b>${esc(r.word)}</b>${r.local ? ' <span class="tag">지역</span>' : ''}</td><td class="muted">${esc(r.type || '')}</td>
+    <td>${r.vol == null ? '<span class="tag warn">검색량 없음</span>' : r.vol.toLocaleString()}</td><td>${esc(r.comp || '-')}</td>
+    <td style="width:120px"><input type="number" data-kwdoc="${esc(kwKey(r.word))}" value="${r.docs ?? ''}" placeholder="몰라도 됨"></td>
+    <td>${r.score ?? '-'}</td><td class="kw-grade">${r.grade}</td>
+    <td style="white-space:nowrap"><button class="b sm pri" data-a="kwWrite" data-x="${esc(r.word)}" data-k="정보">정보 글</button> <button class="b sm" data-a="kwWrite" data-x="${esc(r.word)}" data-k="시공후기">현장 후기</button></td></tr>`).join('')}</table></div>`;
+}
+function vKw() {
+  const K = S.kw; const rows = kwRows();
+  const scored = rows.filter(r => r.score != null).sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, 10);
+  const longs = scored.filter(r => r.long && !top.includes(r)).slice(0, 10);
+  const noVol = rows.filter(r => r.vol == null);
+  const q = encodeURIComponent(K.seed || '');
+  return `<h2>🔎 키워드 찾기</h2>
+  <div class="note">유튜브 '키워드 마법사' 방식(후보 50개 → 수요·경쟁 점수 → 상위 10개·장기 키워드)을 넣었어요. 다만 <b>검색량은 AI가 지어내지 못하게</b> 네이버 키워드도구 숫자만 쓰고, 점수·등급은 프로그램이 계산해요.</div>
+  <div class="card"><div class="grid">
+    ${fld('업체', 'kw.bizId', { type: 'select', options: S.biz.map(x => [x.id, x.name]), rr: 1 })}
+    ${fld('씨앗 단어', 'kw.seed', { ph: '예: 티비 이전설치', rr: 1 })}
+  </div></div>
+  ${aiBox('kwgen', '① 키워드 후보 50개 받기 (분류별)', '지역·비용·방법·비교·문제 해결·질문형으로 나눠 50개를 받아요. 검색량 숫자는 받지 않아요.', 'kw.ai', { rows: 6,
+    disabled: (K.seed || '').trim() ? '' : '씨앗 단어를 먼저 넣어 주세요.',
+    after: `<div class="row"><button class="b sm" data-a="kwCopyTool">후보를 키워드도구용으로 복사 (5개씩)</button><span class="muted">키워드도구는 한 번에 5개까지 조회돼요.</span></div>` })}
+  <div class="me-box"><div class="who me">✍️ ② 네이버 키워드도구 검색량 붙여넣기</div>
+    <div class="muted">네이버 광고 → 도구 → 키워드 도구에서 조회하고, 결과 표를 <b>드래그해서 복사</b>해 그대로 붙여넣으세요. 키워드 칸 + 월간 검색수(PC·모바일)만 있으면 돼요. 여러 번 조회한 걸 이어 붙여도 돼요.</div>
+    <div class="row"><a class="btn" href="https://manage.searchad.naver.com/" target="_blank" rel="noopener">네이버 광고 열기 ↗</a>${q ? `<a class="btn" href="https://search.naver.com/search.naver?ssc=tab.blog.all&query=${q}" target="_blank" rel="noopener">"${esc(K.seed)}" 블로그 검색 ↗</a>` : ''}</div>
+    <textarea data-b="kw.tool" rows="6" placeholder="예)&#10;티비 이전설치	320	1,450	...	중간&#10;벽걸이tv 이전설치	90	610	...	낮음">${esc(K.tool || '')}</textarea>
+    <div class="row"><button class="b pri" data-a="kwCalc">⚙️ 점수 계산</button><span class="muted">키워드 ${rows.length}개 · 검색량 있는 것 ${scored.length}개</span></div>
+  </div>
+  <div class="card"><h3>🏆 상위 키워드 10개</h3><div class="muted">점수 = 검색 수요(최대 50) + 경쟁 여유(최대 50, 문서 수를 넣으면 문서 수÷검색수로, 없으면 광고 경쟁으로) + 지역 키워드 5. S 80↑ · A 65↑ · B 50↑ · C 35↑</div>${kwTable(top)}</div>
+  <div class="card"><h3>🌱 장기 키워드 (세 단어 이상·질문형, 월 10~2,000회)</h3><div class="muted">경쟁이 적어 새 블로그도 노출되기 쉬운 키워드예요. 꾸준히 하나씩 쓰기 좋아요.</div>${kwTable(longs)}</div>
+  <details class="card"><summary><b>전체 키워드 (${rows.length})</b>${noVol.length ? ` · 검색량 없는 것 ${noVol.length}개` : ''}</summary>${kwTable([...scored, ...noVol])}</details>
+  <div class="row"><button class="b sm bad" data-a="kwClear">키워드 자료 비우기</button></div>`;
 }
 
 /* 성과 */
@@ -442,6 +527,7 @@ function vRules() {
     <div class="res ok">✅ 네이버 검색은 <b>AI 사용 여부와 상관없이 도움이 되는 좋은 문서</b>를 중요하게 보고, AI를 썼다면 그 사실을 밝히기를 권해요(2024-02-28 공지). 남의 글 복사·짜깁기, 같은·비슷한 글 대량 생산, 키워드 반복은 어뷰징으로 봐요. <a href="https://blog.naver.com/naver_search/223367781299" target="_blank" rel="noopener">공지 보기 ↗</a></div>
     <div class="res">네이버 고객센터의 'AI 활용 표시'는 AI로 만든 <b>이미지·동영상·오디오</b>에 붙이는 표시예요. 이 프로그램은 AI 그림을 쓰지 않고 직접 찍은 사진만 써요.</div>
   </div>
+  ${vFacts()}
   <div class="card">
     <h3>공통 금지 표현 (한 줄에 하나)</h3>
     <div class="muted">검수 단계에서 글에 들어 있으면 노란색으로 알려 줘요.</div>
@@ -467,12 +553,18 @@ function vRules() {
 }
 
 /* ───────── 새 글 / 글 편집 ───────── */
-function newPost() {
+function newPost(kind, keyword) {
   const b = bizOf(curBiz);
-  const p = { id: uid(), bizId: b.id, kind: '시공후기', service: services(b)[0] || '', status: '작성중',
+  const isInfo = kind === '정보';
+  const p = { id: uid(), v2: true, bizId: b.id, kind: isInfo ? '정보' : '시공후기', service: services(b)[0] || '', status: '작성중',
     created: new Date().toISOString(), updated: new Date().toISOString(),
-    site: { date: today() }, research: '', plan: '', planOk: false, raw: '', title: '', body: '', tags: '', needs: '', review: '',
+    site: { date: today(), keyword: keyword || '' }, raw: '', title: '', titles: [], kwText: '', outline: '', body: '', tags: '', needs: '', review: '',
     human: {}, naver: {}, okNums: [], naverUrl: '', publishedAt: '', photoCount: 0 };
+  // 키워드에 서비스 이름이 들어 있으면 그 서비스로 맞춤
+  if (keyword) {
+    const nz = t => t.toLowerCase().replace(/티비/g, 'tv').replace(/\s/g, '');
+    const sv = services(b).find(x => nz(keyword).includes(nz(x).replace(/설치$/, ''))); if (sv) p.service = sv;
+  }
   S.posts.push(p); saveNow();
   openPost(p.id, 1);
 }
@@ -480,43 +572,51 @@ async function openPost(id, step) {
   curPost = S.posts.find(p => p.id === id); if (!curPost) return;
   curBiz = curPost.bizId;
   try { curPhotos = await DB.byPost(id); } catch (e) { curPhotos = []; toast('사진을 불러오지 못했어요.', true); }
-  postStep = step || curPost.step || 1; view = 'post'; render(); scrollTo(0, 0);
+  postStep = Math.min(4, step || curPost.step || 1); view = 'post'; cpSeq = 0; render(); scrollTo(0, 0);
 }
 const pIdx = () => S.posts.indexOf(curPost);
-function stepDone(p, n) {
+function siteOk(p) {
   const s = p.site || {};
-  return [null,
-    !!(s.region && s.keyword && (s.work || s.detail)),
-    curPhotos.length > 0 || p.kind === '정보',
-    !!(p.research || '').trim(),
-    !!p.planOk,
-    !!(p.body || '').trim(),
-    p.status !== '작성중',
-    p.status === '발행완료'][n];
+  return p.kind === '정보' ? !!(s.keyword || '').trim() : !!(s.region && s.keyword && (s.work || s.detail));
+}
+function stepDone(p, n) {
+  return [null, siteOk(p), !!(p.body || '').trim(), p.status !== '작성중', p.status === '발행완료'][n];
 }
 function vPost() {
   const p = curPost; if (!p) return '<div class="card">글을 찾지 못했어요.</div>';
-  const N = ['', '① 현장 정보', '② 사진', '③ 자료 조사', '④ 기획', '⑤ 본문', '⑥ 검수', '⑦ 네이버에 올리기'];
-  const who = ['', 'me', 'me', 'ai', 'ai', 'ai', 'me', 'me'];
+  const N = ['', p.kind === '정보' ? '① 주제·사진' : '① 현장·사진', '② 클로드 글 받기', '③ 검수', '④ 네이버에 올리기'];
+  const who = ['', 'me', 'ai', 'me', 'me'];
   const steps = N.slice(1).map((t, i) => `<button data-a="step" data-x="${i + 1}" class="${postStep === i + 1 ? 'on' : ''} ${stepDone(p, i + 1) ? 'done' : ''}">${t} ${who[i + 1] === 'ai' ? '🤖' : '✍️'}</button>`).join('');
-  const F = { 1: sSite, 2: sPhotos, 3: sResearch, 4: sPlan, 5: sDraft, 6: sCheck, 7: sNaver }[postStep];
+  const F = { 1: p => sSite(p) + sPhotos(p), 2: sWrite, 3: sCheck, 4: sNaver }[postStep];
   const nav = `<div class="row" style="justify-content:space-between;margin-top:14px">
     <button class="b" data-a="step" data-x="${postStep - 1}" ${postStep === 1 ? 'disabled' : ''}>← 이전</button>
-    <button class="b pri" data-a="step" data-x="${postStep + 1}" ${postStep === 7 ? 'disabled' : ''}>다음 →</button></div>`;
-  return `<div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(p.title || '새 글')}</h2>${statusTag(p.status)}</div>
+    <button class="b pri" data-a="step" data-x="${postStep + 1}" ${postStep === 4 ? 'disabled' : ''}>다음 →</button></div>`;
+  return `<div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(p.title || (p.kind === '정보' ? '새 정보 글' : '새 현장 후기'))}</h2>${statusTag(p.status)}</div>
   <div class="steps">${steps}</div>${F(p)}${nav}`;
 }
 function sSite(p) {
   const i = pIdx(); const b = bizOf(p.bizId); const P = `posts.${i}`;
+  const head = `<div class="grid">
+      ${fld('업체', `${P}.bizId`, { type: 'select', options: S.biz.map(x => [x.id, x.name]), rr: 1 })}
+      ${fld('글 종류', `${P}.kind`, { type: 'select', options: [['시공후기', '현장 후기 (지역·현장)'], ['정보', '정보 글 (주제만으로)']], rr: 1 })}
+      ${fld('서비스', `${P}.service`, { type: 'select', options: services(b) })}
+      ${fld(p.kind === '정보' ? '주제 키워드' : '메인 키워드', `${P}.site.keyword`, { req: 1, ph: p.kind === '정보' ? '예: 티비 이전설치' : '예: 수성구 벽걸이 TV 설치' })}
+    </div>`;
+  if (p.kind === '정보') {
+    return `<div class="me-box"><div class="who me">✍️ 내가 할 일 — 주제 키워드만 넣으면 돼요</div>
+    <div class="muted">아래 칸은 <b>아는 것만</b> 적으세요. 비워도 글은 나와요. 다만 <b>가격·시간 같은 숫자</b>는 여기 적은 것만 글에 들어가요 (지어낸 비용 금지).</div></div>
+    <div class="card">${head}
+      <div class="grid">
+        ${fld('지역 (선택)', `${P}.site.region`, { ph: '예: 대구·경북' })}
+        ${fld('내 비용 기준 (확인된 것만, 선택)', `${P}.site.size`, { ph: '예: 기본 이전설치 ○○만 원부터' })}
+      </div>
+      ${fld('내가 현장에서 아는 사실·팁 (선택)', `${P}.site.detail`, { type: 'area', rows: 4, ph: '예: 이사 전날 브라켓 위치를 미리 정하면 당일이 빨라요 / 벽 속 전선 위치를 먼저 확인해요' })}
+      ${fld('고객이 자주 묻는 것 (선택)', `${P}.site.customer`, { type: 'area', rows: 2, ph: '예: 기존 브라켓 다시 써도 되나요? 이사 업체가 떼어 주나요?' })}
+    </div>`;
+  }
   return `<div class="me-box"><div class="who me">✍️ 내가 할 일 — 실제 작업 사실만 적기</div>
   <div class="muted">클로드가 현장 상황을 <b>상상해서 채우지 못하게</b>, 실제로 한 것만 적으세요. 빈칸은 글에 안 들어가요. 여기 적은 숫자(인치·시간·개수)는 글에 써도 되는 숫자가 돼요.</div></div>
-  <div class="card">
-    <div class="grid">
-      ${fld('업체', `${P}.bizId`, { type: 'select', options: S.biz.map(x => [x.id, x.name]), rr: 1 })}
-      ${fld('글 종류', `${P}.kind`, { type: 'select', options: [['시공후기', '시공 후기 (지역·현장)'], ['정보', '정보성 글 (원인·기준·비교)']], rr: 1 })}
-      ${fld('서비스', `${P}.service`, { type: 'select', options: services(b) })}
-      ${fld('메인 키워드', `${P}.site.keyword`, { req: 1, ph: '예: 수성구 벽걸이 TV 설치' })}
-    </div>
+  <div class="card">${head}
     <div class="grid">
       ${fld('작업 날짜', `${P}.site.date`, { type: 'date' })}
       ${fld('지역 (구·동)', `${P}.site.region`, { req: 1, ph: '예: 대구 수성구 범어동' })}
@@ -586,31 +686,31 @@ async function savePhotoOrder() {
   for (const ph of curPhotos) await DB.put(ph);
   curPost.photoCount = curPhotos.length; touchPost(); save();
 }
-function sResearch(p) {
-  return aiBox('research', '자료 조사', '관련 검색 키워드, 고객이 자주 묻는 질문, 주의사항, 다른 글과 차별화할 정보를 조사해요. 본문은 아직 쓰지 않아요. 숫자가 나오면 출처를 확인해 <b>숫자 창고</b>에 직접 넣으세요.', `posts.${pIdx()}.research`, { rows: 12,
-    disabled: stepDone(p, 1) ? '' : '먼저 ① 현장 정보의 지역·메인 키워드·작업 종류를 적어 주세요.' });
-}
-function sPlan(p) {
-  const i = pIdx();
-  return aiBox('plan', '포스팅 기획', '메인·연관 키워드, 제목 5개, 도입부 방향, 소제목 목차, 사진 배치 순서, 핵심 정보 3개를 만들어요. 본문은 아직 쓰지 않아요.', `posts.${i}.plan`, { rows: 14,
-    disabled: (p.research || '').trim() ? '' : '③ 자료 조사 답을 먼저 붙여넣어 주세요. (건너뛰려면 자료 조사 칸에 "생략"이라고 적으세요)' }) +
-  `<div class="me-box"><div class="who me">✍️ 내가 할 일 — 기획 확인하고 승인</div>
-    <div class="muted">제목·목차·사진 순서가 실제 현장과 맞는지 보세요. 고칠 곳이 있으면 위 칸에서 직접 고친 뒤 승인하세요.</div>
-    ${fld('<b>기획을 확인했고, 이대로 본문을 쓰게 합니다</b>', `posts.${i}.planOk`, { type: 'check', rr: 1 })}</div>`;
-}
-function sDraft(p) {
+function sWrite(p) {
   const i = pIdx();
   const g = (S.guide[p.bizId] || '').trim();
-  const warn = !g ? '<div class="note">아직 이 업체의 220줄 안내서가 없어요. 내 원문만으로 말투를 맞추게 돼요. <button class="b sm" data-a="go" data-x="orig">안내서 만들러 가기</button></div>' : '';
-  return warn + aiBox('draft', '본문 초안 쓰기', '안내서 + 내 원문 3편(말투만) + 글쓰기 스킬 + 현장 정보 + 사진 목록 + 숫자 창고 + 승인한 기획을 한 번에 넣어요. 사진 자리는 [사진1]처럼 표시돼요.', `posts.${i}.raw`, { rows: 12,
-    disabled: p.planOk ? '' : '④ 기획을 승인해야 본문을 쓸 수 있어요.',
-    after: `<div class="row"><button class="b pri" data-a="splitDraft">⚙️ 제목·본문·태그 나누기</button><span class="muted">붙여넣은 뒤 누르면 아래 칸에 나눠 들어가요.</span></div>` }) +
-  `<div class="card">${fld('제목', `posts.${i}.title`)}
-   ${fld('본문 (## 는 소제목, [사진1]은 사진 자리)', `posts.${i}.body`, { type: 'area', cls: 'big', count: 1 })}
-   ${fld('태그', `posts.${i}.tags`)}
-   ${fld('클로드가 적은 "확인 필요"', `posts.${i}.needs`, { type: 'area', rows: 3 })}</div>`;
+  const warn = !g ? '<div class="note">아직 이 업체의 글쓰기 안내서가 없어요. 내 원문 말투로만 맞추게 돼요. <button class="b sm" data-a="go" data-x="orig">안내서 만들러 가기</button></div>' : '';
+  return warn + aiBox('write', '한 번에 5가지 — ① SEO 제목 5개 ② 핵심·연관 키워드 분석 ③ 검색 노출용 글 구성 ④ 도입부~결론 원고 ⑤ 해시태그',
+    '요청문을 복사해 클로드에 붙여넣고, 받은 답을 <b>통째로</b> 아래 칸에 붙여넣으세요. 프로그램이 제목·키워드·구성·본문·태그로 <b>저절로</b> 나눠요.', `posts.${i}.raw`, { rows: 8,
+    disabled: siteOk(p) ? '' : (p.kind === '정보' ? '① 에서 주제 키워드를 먼저 넣어 주세요.' : '① 현장 정보의 지역·메인 키워드·작업 종류를 먼저 적어 주세요.') }) +
+  `<div id="writeResult">${writeResult(p)}</div>`;
 }
-
+function writeResult(p) {
+  const i = pIdx();
+  if (!(p.body || '').trim() && !(p.raw || '').trim()) return '';
+  const T = p.titles || [];
+  return `<div class="card">
+    <div class="row" style="justify-content:space-between"><h3 style="margin:0">받은 결과</h3><button class="b sm" data-a="splitDraft">답 다시 나누기</button></div>
+    ${T.length ? `<div class="fld"><span>① 제목 고르기 (누르면 아래 제목 칸에 들어가요)</span><div class="row">${T.map((t, k) => `<button class="b sm ${t === p.title ? 'pri' : ''}" data-a="pickTitle" data-x="${k}">${esc(t)}</button>`).join('')}</div></div>` : ''}
+    ${fld('제목', `posts.${i}.title`)}
+    ${(p.kwText || '').trim() ? `<details class="fld" open><summary><b>② 키워드 분석</b></summary><pre class="pre">${esc(p.kwText)}</pre></details>` : ''}
+    ${(p.outline || '').trim() ? `<details class="fld"><summary><b>③ 글 구성</b></summary><pre class="pre">${esc(p.outline)}</pre></details>` : ''}
+    ${fld('④ 본문 (## 는 소제목, [사진1]은 사진 자리)', `posts.${i}.body`, { type: 'area', cls: 'big', count: 1 })}
+    ${fld('⑤ 해시태그', `posts.${i}.tags`)}
+    ${fld('클로드가 적은 "확인 필요"', `posts.${i}.needs`, { type: 'area', rows: 2 })}
+    <div class="row"><button class="b pri" data-a="step" data-x="3">검수로 →</button></div>
+  </div>`;
+}
 /* ───────── ⚙️ 프로그램 검사 ───────── */
 const normNum = n => n.replace(/,/g, '').replace(/^0+(?=\d)/, '');
 function allowedNums(p) {
@@ -629,7 +729,7 @@ const normTxt = t => String(t || '').replace(/[\s.,!?~·"'“”‘’()\[\]<>\-
 function runChecks(p) {
   const body = p.body || '', title = p.title || '', b = bizOf(p.bizId);
   const R = { block: [], warn: [], ok: [], nums: [] };
-  if (!body.trim()) { R.block.push('본문이 비어 있어요. ⑤ 본문 단계에서 붙여넣고 나누기를 누르세요.'); return R; }
+  if (!body.trim()) { R.block.push('본문이 비어 있어요. ② 클로드 글 받기에서 답을 붙여넣으세요.'); return R; }
   if (!title.trim()) R.block.push('제목이 비어 있어요.');
   // 1) 숫자
   const allow = allowedNums(p);
@@ -692,7 +792,7 @@ function runChecks(p) {
   if (reg.length && !reg.some(r => body.includes(r))) R.warn.push('본문에 실제 지역 이름이 없어요.');
   const len = charsNoSpace(body.replace(/\[사진\s*\d+\]/g, '').replace(/^#+/gm, ''));
   const [lo, hi] = p.kind === '정보' ? [1500, 2500] : [600, 1700];
-  if (len < lo) R.warn.push(`본문 ${len.toLocaleString()}자 — ${p.kind === '정보' ? '정보성 글' : '시공 후기'}는 ${lo.toLocaleString()}~${hi.toLocaleString()}자가 좋아요.`);
+  if (len < lo) R.warn.push(`본문 ${len.toLocaleString()}자 — ${p.kind === '정보' ? '정보 글은' : '시공 후기는'} ${lo.toLocaleString()}~${hi.toLocaleString()}자가 좋아요.`);
   else if (len > hi + 500) R.warn.push(`본문 ${len.toLocaleString()}자 — 조금 길어요.`);
   else R.ok.push(`길이: ${len.toLocaleString()}자.`);
   const emo = (body.match(/\p{Extended_Pictographic}/gu) || []).length;
@@ -751,28 +851,23 @@ function toNaverHtml(p) {
 function toPlain(p) { return bodyWithNote(p).replace(/^\s*#{1,4}\s*/gm, '').replace(/\*\*(.+?)\*\*/g, '$1').replace(/\[사진\s*(\d+)\]/g, '▶ 사진$1 넣는 자리'); }
 function sNaver(p) {
   const i = pIdx(); const b = bizOf(p.bizId);
-  if (p.status === '작성중') return `<div class="note bad">⑥ 검수를 통과해야 올릴 수 있어요. <button class="b sm" data-a="step" data-x="6">검수로 가기</button></div>`;
+  if (p.status === '작성중') return `<div class="note bad">③ 검수를 통과해야 올릴 수 있어요. <button class="b sm" data-a="step" data-x="3">검수로 가기</button></div>`;
   const todayN = S.posts.filter(x => x.status === '발행완료' && x.publishedAt === today() && x.id !== p.id).length;
   const writeUrl = b.blogId ? `https://blog.naver.com/${encodeURIComponent(b.blogId)}?Redirect=Write` : 'https://blog.naver.com/GoBlogWrite.naver';
   return `${todayN >= 2 ? `<div class="note bad">오늘 이미 ${todayN}편을 발행했어요. 하루 1~2편을 넘기지 않는 게 안전해요.</div>` : ''}
-  <div class="me-box"><div class="who me">✍️ 내가 할 일 — 네이버에 직접 올리기</div>
-    <ol style="margin:6px 0 0 18px;padding:0">
-      <li>[네이버 글쓰기 열기]를 누르고 <b>직접 로그인</b>하세요.</li>
-      <li>[제목 복사] → 제목 칸에 붙여넣기.</li>
-      <li>[본문 복사] → 본문 칸에 붙여넣기. 소제목은 인용구로, 사진 자리는 주황색 줄로 들어가요.</li>
-      <li>주황색 줄마다 그 번호 사진을 넣고, 주황색 줄은 지우세요. (아래 [사진 전부 저장]으로 번호 순서 파일을 받을 수 있어요)</li>
-      <li>[태그 복사] → 태그 칸에 붙여넣기.</li>
-      <li><b>임시저장</b> → 모바일 미리보기 → 이상 없으면 <b>직접 발행</b>.</li>
-    </ol></div>
+  <div class="me-box"><div class="who me">✍️ 내가 할 일 — 네이버에 직접 올리기 (버튼 하나로 순서대로)</div>
+    <div class="muted">① [네이버 글쓰기 열기]로 직접 로그인 → ② 큰 초록 버튼을 누를 때마다 <b>제목 → 본문 → 해시태그</b> 순서로 복사돼요. 하나 복사할 때마다 네이버 칸에 붙여넣으세요 → ③ 주황색 줄 자리에 사진 넣고 줄 지우기 → ④ 직접 발행.</div></div>
   <div class="card">
     <div class="row">
-      <a class="btn b pri" href="${writeUrl}" target="_blank" rel="noopener">네이버 글쓰기 열기 ↗</a>
-      <button class="b" data-a="cpTitle">제목 복사</button>
-      <button class="b" data-a="cpBody">본문 복사 (서식 포함)</button>
-      <button class="b sm" data-a="cpPlain">본문 복사 (글자만)</button>
-      <button class="b" data-a="cpTags">태그 복사</button>
+      <a class="btn b" href="${writeUrl}" target="_blank" rel="noopener">① 네이버 글쓰기 열기 ↗</a>
+      <button class="b pri big-btn" data-a="cpSeq">② ${['제목 복사', '본문 복사', '해시태그 복사', '처음부터 다시 (제목)'][cpSeq]}</button>
       ${curPhotos.length ? '<button class="b" data-a="dlPhotos">사진 전부 저장</button>' : ''}
     </div>
+    <details><summary class="muted">하나씩 복사</summary><div class="row">
+      <button class="b sm" data-a="cpTitle">제목</button>
+      <button class="b sm" data-a="cpBody">본문 (서식 포함)</button>
+      <button class="b sm" data-a="cpPlain">본문 (글자만)</button>
+      <button class="b sm" data-a="cpTags">해시태그</button></div></details>
     ${S.settings.aiNote ? '<div class="muted">글 끝에 AI 활용 문구가 붙어요 (규칙·백업에서 끄기).</div>' : ''}
     <h3 style="margin-top:12px">미리 보기</h3>
     <div class="preview"><h2 style="margin-top:0">${esc(p.title)}</h2>${toNaverHtml(p)}<p class="muted">${esc(p.tags)}</p></div>
@@ -780,7 +875,7 @@ function sNaver(p) {
   ${curPhotos.length ? `<div class="card"><h3>사진 순서</h3><div class="photos">${curPhotos.map((ph, k) => `<div class="ph"><img src="${ph.data}" alt=""><div class="in"><b>사진${k + 1}</b><span class="muted">${esc(ph.stage)} ${esc(ph.caption)}</span><button class="b sm" data-a="dlPhoto" data-x="${k}">이 사진 저장</button></div></div>`).join('')}</div></div>` : ''}
   <div class="me-box"><div class="who me">✍️ 발행 확인</div>
     ${NAVER_CHECKS.map(([k, t]) => fld(t, `posts.${i}.naver.${k}`, { type: 'check' })).join('')}
-    <div class="grid2">${fld('발행한 글 주소', `posts.${i}.naverUrl`, { type: 'url', ph: 'https://blog.naver.com/...' })}${fld('발행일', `posts.${i}.publishedAt`, { type: 'date' })}</div>
+    ${fld('발행한 글 주소 (선택 — 넣으면 성과 화면에서 바로 열려요)', `posts.${i}.naverUrl`, { type: 'url', ph: 'https://blog.naver.com/...' })}
     <div class="row"><button class="b pri" data-a="markPublished">발행 완료로 기록</button>${p.status === '발행완료' ? '<span class="tag ok">발행 완료</span>' : ''}</div>
   </div>`;
 }
@@ -807,6 +902,10 @@ function factsBlock() {
 }
 function siteBlock(p) {
   const s = p.site || {};
+  if (p.kind === '정보') {
+    const L = [['주제 키워드', s.keyword], ['서비스', p.service], ['지역', s.region], ['내 비용 기준(확인된 것)', s.size], ['내가 아는 사실·팁', s.detail], ['고객이 자주 묻는 것', s.customer], ['글 종류', '정보 글(원인·방법·비용 기준·주의사항·비교)']];
+    return '[주제 정보 — 여기 적힌 사실과 숫자만 쓸 수 있음. 없는 비용·시간·경력은 지어내지 말 것]\n' + L.filter(x => x[1] && String(x[1]).trim()).map(x => `- ${x[0]}: ${String(x[1]).trim()}`).join('\n');
+  }
   const L = [['작업 날짜', s.date], ['지역', s.region], ['아파트·건물', s.apt], ['서비스', p.service], ['작업 종류', s.work], ['크기·규격', s.size], ['벽면·설치 환경', s.wall], ['한 작업', s.detail], ['작업 시간(실제)', s.duration], ['특이사항', s.note], ['고객이 한 말(실제)', s.customer], ['메인 키워드', s.keyword], ['글 종류', p.kind === '정보' ? '정보성 글(원인·기준·비교)' : '시공 후기']];
   return '[현장 정보 — 실제 사실. 여기 없는 내용은 지어내지 말 것]\n' + L.filter(x => x[1] && String(x[1]).trim()).map(x => `- ${x[0]}: ${String(x[1]).trim()}`).join('\n');
 }
@@ -897,62 +996,50 @@ ${refs.map((r, k) => `[인기 글 ${k + 1}] ${r.title || ''}${r.url ? ' (' + r.u
 공감 ${r.likes || '?'} · 댓글 ${r.comments || '?'}
 ${r.memo ? '내가 본 점: ' + r.memo + '\n' : ''}${(r.text || '').trim() ? '본문:\n' + r.text.trim() : ''}`).join('\n\n')}`;
   },
-  research() {
-    const p = curPost; const b = bizOf(p.bizId);
-    return `아래 현장 작업으로 네이버 블로그 글을 준비한다. 지금은 자료 조사만 해 줘. 본문은 쓰지 마라.
+  write() {
+    const p = curPost; const b = bizOf(p.bizId); const kw = (p.site?.keyword || '').trim();
+    const info = p.kind === '정보';
+    return `너는 네이버 블로그 SEO 작가다. "${kw}" 키워드로 네이버 블로그용 SEO 최적화 원고를 써 줘.
+아래 [나만의 글쓰기 안내서]와 [내가 직접 쓴 글]의 말투로, 내가 직접 고객에게 설명하듯 써라. 일반적인 AI 블로그 말투는 쓰지 마라.
 
-조사할 것:
-1. 관련 검색 키워드 — 메인 키워드 추천 1개 + 연관 키워드 5~10개 (검색량 숫자는 쓰지 마라)
-2. 고객이 이 작업에서 자주 궁금해하는 질문 5~8개
-3. 이 작업의 주의사항 (현장 정보와 맞는 것만)
-4. 다른 블로그 글과 차별화할 수 있는 정보 — 이 현장 정보에서만 나오는 것 위주
-5. 공식 자료가 필요한 숫자: 어떤 숫자인지, 어느 기관·제조사 자료를 봐야 하는지만 적어라. 웹에서 직접 확인했다면 숫자와 함께 출처 주소·기준일을 적고, 기억으로 쓴 숫자는 적지 마라.
+한 번에 아래 5가지를 만들어라.
+1. SEO 최적화 블로그 제목 추천 5개 — 메인 키워드 "${kw}"를 맨 앞에, 25~40자, 키워드는 제목에 한 번만.${info ? ' 비용·방법·주의사항·비교·체크리스트처럼 검색하는 사람의 궁금증이 드러나게.' : ' 이 현장만의 구체 정보(지역·아파트명·크기·소재 등)를 넣기.'} 낚시성·과장 제목 금지.
+2. 핵심 키워드 및 연관 키워드 분석 — 메인 키워드는 "${kw}" 그대로. 연관 키워드 5~8개, 고객이 실제로 칠 만한 질문형 검색어 3~5개, 각 키워드를 제목·첫 3줄·소제목·본문 중 어디에 넣었는지. 검색량·문서 수 숫자는 쓰지 마라(모르는 숫자다).
+3. 검색 노출을 고려한 글 구성 — 소제목 4~7개(질문형 1~2개 포함). 소제목마다 들어갈 내용 한 줄${curPhotos.length ? '과 사진 번호' : ''}.
+4. 도입부부터 결론까지 블로그 원고 — 1번 제목 중 가장 좋은 것으로. 도입부(검색한 사람의 고민 + 이 글에서 얻을 것) → 본문(소제목별) → 결론(핵심 정리${info ? '' : ' + 문의 안내 한 번'}).
+5. 해시태그 추천 8~10개 — 본문과 관계있는 것만.
 
-조건: 현장 정보와 다른 작업 조건의 정보는 넣지 않는다. 짧게 번호 목록으로.
+반드시 아래 형식 그대로 답하라. 대괄호 제목 줄([제목 추천] 등)은 글자 하나도 바꾸지 마라. 형식 밖의 인사말·설명 금지.
 
-${bizBlock(b)}
+[제목 추천]
+1. 
+2. 
+3. 
+4. 
+5. 
 
-${siteBlock(p)}
+[키워드 분석]
+메인 키워드: ${kw}
+연관 키워드: 
+질문형 검색어: 
+넣은 위치: 
 
-${photoBlock()}`;
-  },
-  plan() {
-    const p = curPost; const b = bizOf(p.bizId);
-    return `아래 자료로 네이버 블로그 글을 기획해 줘. 본문은 아직 쓰지 마라.
+[글 구성]
+1. 소제목 — 들어갈 내용
 
-만들 것 (이 순서, 이 제목으로):
-1. 메인 키워드 1개
-2. 연관 키워드 3~6개
-3. 제목 5개 — 메인 키워드를 맨 앞에, 25~40자, 키워드는 제목에 한 번만, 이 현장만의 구체 정보(아파트명·크기·소재 등) 포함
-4. 도입부 방향 (2~3줄)
-5. 본문 목차 — 소제목 4~7개 (질문형 소제목 1~2개 포함)
-6. 사진 배치 순서 — "사진1 → 몇 번 소제목" 식으로, 사진 목록의 모든 사진을 순서대로
-7. 고객에게 전달할 핵심 정보 3개
-
-${rulesBlock(b, p)}
-
-${skillBlock(b.id, p.service)}
-
-${siteBlock(p)}
-
-${photoBlock()}
-
-[자료 조사 결과]
-${(p.research || '').trim()}`;
-  },
-  draft() {
-    const p = curPost; const b = bizOf(p.bizId);
-    return `너는 아래 [나만의 글쓰기 안내서]와 [내가 직접 쓴 글]의 말투로 내 네이버 블로그 글을 대신 쓴다.
-내가 현장에서 직접 설명하는 것처럼 써라. 일반적인 AI 블로그 말투는 쓰지 마라.
-
-반드시 아래 형식 그대로 답하라 (형식 밖의 인사말·설명 금지):
-제목: (승인한 기획의 제목 중 하나, 필요하면 다듬기)
+[원고]
+제목: 
 본문:
-(소제목 줄은 ## 로 시작. 사진 자리는 [사진1]처럼 한 줄에 하나만. 사진 목록의 모든 사진을 순서대로 한 번씩 사용. 강조는 **굵게**)
-태그: #태그 6~10개 (본문과 관계있는 것만)
-확인 필요: (사실 확인이 필요한 부분 목록, 없으면 '없음')
+(소제목 줄은 ## 로 시작.${curPhotos.length ? ' 사진 자리는 [사진1]처럼 한 줄에 하나만, 사진 목록의 모든 사진을 순서대로 한 번씩.' : ' 사진 자리 표시는 넣지 마라.'} 강조는 **굵게**. 문단은 짧게.)
+
+[해시태그]
+#태그 #태그
+
+[확인 필요]
+(사실 확인이 필요한 부분 목록, 없으면 '없음')
 
 ${rulesBlock(b, p)}
+- 비용·가격·시간 숫자는 아래 정보에 있는 것만 쓴다. 없으면 "현장 상황(크기·벽 재질·거리)에 따라 달라요"처럼 숫자 없이 설명하고, 문의로 이어지게 한다.
 
 ${guideBlock(b.id)}
 
@@ -966,11 +1053,19 @@ ${photoBlock()}
 
 ${factsBlock()}
 
-[승인한 기획]
-${(p.plan || '').trim()}
-
 [말투 참고용 — 내가 직접 쓴 글. 문장 복사 금지]
 ${origBlock(b.id)}`;
+  },
+  kwgen() {
+    const K = S.kw; const b = bizOf(K.bizId);
+    return `너는 네이버 블로그 키워드 분석가다. 씨앗 단어 "${K.seed}"로 내 업체 블로그에 쓸 검색 키워드 후보 50개를 뽑아 줘.
+
+조건:
+- 실제 고객이 네이버에 칠 만한 말로. 띄어쓰기·줄임말(티비/TV, 벽걸이tv)도 사람들이 쓰는 대로 섞기.
+- 분류를 고르게: 지역(${b.area || '대구·경북'} 구·시 이름 포함) / 비용 / 방법 / 비교 / 문제 해결 / 질문형 / 후기. 두 단어짜리 큰 키워드와 세 단어 이상 장기 키워드를 섞기.
+- 내 업체 서비스(${services(b).join(', ')})와 관계있는 것만.
+- 검색량·문서 수·점수 같은 숫자는 절대 쓰지 마라. 숫자는 프로그램이 네이버 키워드도구 자료로 따로 계산한다.
+- 형식: 한 줄에 하나, "번호. 키워드 | 분류" — 50줄만. 앞뒤 설명·인사말 금지.`;
   },
   review() {
     const p = curPost; const b = bizOf(p.bizId);
@@ -1015,22 +1110,58 @@ ${rows.join('\n')}`;
 };
 
 /* ───────── 본문 나누기 ───────── */
-function splitDraft(t) {
+const unBold = t => String(t || '').replace(/\*\*\s*(제목|본문|태그|해시\s*태그|확인\s*필요)\s*[:：]\s*\*\*/g, '$1:');
+function splitDraftOld(t) {
+  t = unBold(t);
   const out = { title: '', body: '', tags: '', needs: '' };
   const tm = t.match(/^\s*\**\s*제목\s*\**\s*[:：]\s*(.+)$/m); if (tm) out.title = tm[1].replace(/\*+/g, '').trim();
-  const tg = t.match(/^\s*\**\s*태그\s*\**\s*[:：]\s*(.+)$/m); if (tg) out.tags = tg[1].trim();
+  const tg = t.match(/^\s*\**\s*(?:태그|해시태그)\s*\**\s*[:：]\s*(.+)$/m); if (tg) out.tags = tg[1].trim();
   const nd = t.match(/^\s*\**\s*확인\s*필요\s*\**\s*[:：]\s*([\s\S]*)$/m); if (nd) out.needs = nd[1].trim();
   let body = t;
   const bm = t.match(/^\s*\**\s*본문\s*\**\s*[:：]?\s*$/m);
   if (bm) body = t.slice(bm.index + bm[0].length);
   else if (tm) body = t.slice(tm.index + tm[0].length);
-  const cut = body.search(/^\s*\**\s*(태그|확인\s*필요)\s*\**\s*[:：]/m);
+  const cut = body.search(/^\s*\**\s*(태그|해시태그|확인\s*필요)\s*\**\s*[:：]/m);
   if (cut >= 0) body = body.slice(0, cut);
   out.body = body.replace(/^\s*---+\s*$/gm, '').trim();
   return out;
 }
+/* 클로드 답(5칸 형식)을 제목 후보·키워드·구성·본문·태그로 나누기. 머리 줄이 조금 달라도(##, **, 번호) 읽음 */
+const SEC = [['titles', /제목\s*추천/], ['kw', /키워드(\s*분석)?/], ['outline', /글\s*구성/], ['draft', /원고/], ['tags', /해시\s*태그/], ['needs', /확인\s*필요/]];
+function splitDraft(t) {
+  t = unBold(String(t || '').replace(/\r/g, ''));
+  const L = t.split('\n'); const part = {}; let cur = null;
+  for (const line of L) {
+    const h = line.match(/^\s*(?:#{1,4}\s*)?(?:\*\*)?\s*(?:\d+[.)]\s*)?(?:SEO\s*최적화\s*)?\[?\s*([^\]\[:：*#]{2,22}?)\s*\]?\s*(?:\*\*)?\s*(?:[:：]\s*(.*))?$/);
+    let key = null;
+    if (h && line.trim().length <= 40) {
+      const name = h[1].replace(/\s+/g, ' ').trim();
+      for (const [k, re] of SEC) if (re.test(name) && name.replace(new RegExp(re.source, 'g'), '').replace(/블로그|핵심|및|연관|검색\s*노출을?\s*고려한|도입부부터\s*결론까지|추천|SEO|최적화/g, '').trim().length <= 3) { key = k; break; }
+      if (key === 'kw' && /^\s*(메인|연관)/.test(line)) key = null;
+    }
+    if (key && !(cur === 'draft' && key !== 'tags' && key !== 'needs')) { cur = key; part[cur] = part[cur] || []; if (h[2]) part[cur].push(h[2]); continue; }
+    if (cur) part[cur].push(line);
+  }
+  const J = k => (part[k] || []).join('\n').trim();
+  if (!part.draft) { const o = splitDraftOld(t); o.titles = []; o.kwText = ''; o.outline = ''; return o; }
+  const d = splitDraftOld(J('draft'));
+  const titles = J('titles').split('\n').map(x => x.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').replace(/\*\*/g, '').replace(/^["“'](.*)["”']$/, '$1').trim()).filter(Boolean).slice(0, 8);
+  let tags = J('tags') || d.tags;
+  const hs = tags.match(/#[^\s#,]+/g); tags = hs ? hs.join(' ') : tags.split(/[,\n]+/).map(x => x.trim()).filter(Boolean).map(x => '#' + x.replace(/^#/, '').replace(/\s+/g, '')).join(' ');
+  return { title: d.title || titles[0] || '', titles, kwText: J('kw'), outline: J('outline'), body: d.body, tags, needs: J('needs') || d.needs };
+}
+function applySplit(force) {
+  const p = curPost; if (!p) return false;
+  const r = splitDraft(p.raw || ''); if (!r.body) return false;
+  const edited = (p.body || '').trim() && p.body !== p._autoBody;
+  if (edited && !force) return false;
+  Object.assign(p, r); p._autoBody = r.body; touchPost(); saveNow();
+  const box = $('#writeResult'); if (box) { box.innerHTML = writeResult(p); updCounts(); }
+  return true;
+}
 
 /* ───────── 이벤트 ───────── */
+function tagLine(p) { return (p.tags || '').split(/[\s,]+/).filter(Boolean).map(w => w.startsWith('#') ? w : '#' + w).join(' '); }
 function touchPost() { if (curPost) curPost.updated = new Date().toISOString(); }
 document.addEventListener('input', e => {
   const el = e.target;
@@ -1040,10 +1171,12 @@ document.addEventListener('input', e => {
     if (el.dataset.f === 'stage') drawPhotos();
     return;
   }
+  if (el.dataset.kwdoc !== undefined) { S.kw.docs[el.dataset.kwdoc] = el.value; save(); return; }
   const p = el.dataset.b; if (!p) return;
   setPath(S, p, el.type === 'checkbox' ? el.checked : el.value);
   if (p.startsWith('posts.')) touchPost();
   save(); updCounts();
+  if (curPost && p === `posts.${pIdx()}.raw`) { clearTimeout(splitT); splitT = setTimeout(() => { if (applySplit(false)) toast('제목·키워드·구성·본문·태그로 나눴어요.'); }, 600); }
   if (view === 'stats') statsTotals();
 });
 document.addEventListener('change', e => {
@@ -1067,7 +1200,8 @@ document.addEventListener('click', async e => {
   const A = {
     go() { view = x; render(); scrollTo(0, 0); },
     setBiz() { curBiz = x; curSkill = null; render(); },
-    newPost,
+    newPost() { newPost('시공후기'); },
+    newInfo() { newPost('정보'); },
     openPost() { openPost(x); },
     filter() { postFilter = x; render(); },
     delPost: async () => {
@@ -1076,7 +1210,7 @@ document.addEventListener('click', async e => {
       try { for (const ph of await DB.byPost(x)) await DB.del(ph.id); } catch (err) { }
       S.posts = S.posts.filter(q => q.id !== x); saveNow(); render(); toast('지웠어요.');
     },
-    step() { const n = +x; if (n < 1 || n > 7) return; postStep = n; curPost.step = n; save(); render(); scrollTo(0, 0); },
+    step() { const n = +x; if (n < 1 || n > 4) return; postStep = n; curPost.step = n; save(); render(); scrollTo(0, 0); },
     async copyPrompt() {
       const t = PROMPTS[el.dataset.k]?.(); if (!t) return toast('요청문을 만들 수 없어요.', true);
       const ok = await copyText(t);
@@ -1098,23 +1232,38 @@ document.addEventListener('click', async e => {
     openSkill() { curSkill = x; render(); },
     delSkill() { if (!confirm('이 분석 묶음을 지울까요?')) return; S.skills = S.skills.filter(s => s.id !== curSkill); curSkill = null; saveNow(); render(); },
     dlSkill() { const sk = S.skills.find(s => s.id === curSkill); if (sk) download(`글쓰기스킬_${sk.service}_${sk.keyword || ''}.md`.replace(/\s+/g, ''), sk.result || ''); },
-    addFact() { S.facts.push({ id: uid(), label: '', value: '', unit: '', kind: '작업 기록', source: '', date: today() }); saveNow(); render(); },
+    addFact() { factsOpen = true; S.facts.push({ id: uid(), label: '', value: '', unit: '', kind: '작업 기록', source: '', date: today() }); saveNow(); render(); },
     delFact() { if (!confirm('이 숫자를 지울까요?')) return; S.facts.splice(+x, 1); saveNow(); render(); },
     splitDraft() {
-      const r = splitDraft(curPost.raw || ''); if (!r.body) return toast('붙여넣은 답이 없어요.', true);
-      if ((curPost.body || '').trim() && !confirm('아래 제목·본문 칸을 새 답으로 바꿀까요?')) return;
-      Object.assign(curPost, r); touchPost(); saveNow(); render(); scrollTo(0, y); toast('제목·본문·태그를 나눴어요.');
+      if (!splitDraft(curPost.raw || '').body) return toast('붙여넣은 답에서 본문을 못 찾았어요.', true);
+      if ((curPost.body || '').trim() && curPost.body !== curPost._autoBody && !confirm('직접 고친 본문을 새 답으로 바꿀까요?')) return;
+      applySplit(true); toast('다시 나눴어요.');
+    },
+    kwCalc() { render(); scrollTo(0, y); toast('점수를 계산했어요.'); },
+    kwClear() { if (!confirm('키워드 후보·검색량·문서 수를 비울까요?')) return; S.kw = { ...S.kw, ai: '', tool: '', docs: {} }; saveNow(); render(); },
+    async kwCopyTool() {
+      const w = parseAiKw(S.kw.ai).map(r => r.word); if (!w.length) return toast('클로드 후보를 먼저 붙여넣으세요.', true);
+      const g = []; for (let k = 0; k < w.length; k += 5) g.push(w.slice(k, k + 5).join('\n'));
+      toast((await copyText(g.join('\n\n'))) ? `${w.length}개를 5개씩 묶어 복사했어요. 키워드도구에 한 묶음씩 붙여넣으세요.` : '복사 실패', false);
+    },
+    kwWrite() { curBiz = S.kw.bizId; newPost(el.dataset.k, x); },
+    pickTitle() { curPost.title = (curPost.titles || [])[+x] || curPost.title; touchPost(); saveNow(); const box = $('#writeResult'); if (box) box.innerHTML = writeResult(curPost); updCounts(); },
+    async cpSeq() {
+      const p = curPost; const k = cpSeq % 3; let ok;
+      if (k === 0) ok = await copyText(p.title || '');
+      else if (k === 1) ok = await copyHtml(toNaverHtml(p), toPlain(p));
+      else ok = await copyText(tagLine(p));
+      if (!ok) return toast('복사 실패 — 아래 [하나씩 복사]를 써 보세요.', true);
+      toast(['제목 복사 → 네이버 제목 칸에 붙여넣으세요.', '본문 복사 → 네이버 본문에 붙여넣으세요.', '해시태그 복사 → 네이버 태그 칸에 붙여넣으세요.'][k]);
+      cpSeq = k + 1; const btn = el; if (btn) btn.textContent = '② ' + ['제목 복사', '본문 복사', '해시태그 복사', '처음부터 다시 (제목)'][cpSeq];
     },
     recheck() { render(); scrollTo(0, y); toast('다시 검사했어요.'); },
     okNum() { curPost.okNums = [...new Set([...(curPost.okNums || []), x])]; saveNow(); render(); scrollTo(0, y); },
-    markChecked() { curPost.status = '검수완료'; touchPost(); saveNow(); postStep = 7; curPost.step = 7; render(); scrollTo(0, 0); toast('검수 완료 — 이제 네이버에 직접 올리세요.'); },
+    markChecked() { curPost.status = '검수완료'; touchPost(); saveNow(); postStep = 4; curPost.step = 4; cpSeq = 0; render(); scrollTo(0, 0); toast('검수 완료 — 이제 네이버에 직접 올리세요.'); },
     async cpTitle() { toast((await copyText(curPost.title || '')) ? '제목을 복사했어요.' : '복사 실패', false); },
     async cpBody() { toast((await copyHtml(toNaverHtml(curPost), toPlain(curPost))) ? '본문을 복사했어요. 네이버 본문 칸에 붙여넣으세요.' : '복사 실패 — [본문 복사(글자만)]을 써 보세요.'); },
     async cpPlain() { toast((await copyText(toPlain(curPost))) ? '글자만 복사했어요.' : '복사 실패'); },
-    async cpTags() {
-      const t = (curPost.tags || '').split(/[\s,]+/).filter(Boolean).map(w => w.startsWith('#') ? w : '#' + w).join(' ');
-      toast((await copyText(t)) ? '태그를 복사했어요.' : '복사 실패');
-    },
+    async cpTags() { toast((await copyText(tagLine(curPost))) ? '해시태그를 복사했어요.' : '복사 실패'); },
     dlPhoto() { const k = +x; download(photoName(curPhotos[k], k), curPhotos[k].data); },
     async dlPhotos() { for (let k = 0; k < curPhotos.length; k++) { download(photoName(curPhotos[k], k), curPhotos[k].data); await new Promise(r => setTimeout(r, 350)); } toast(`사진 ${curPhotos.length}장 저장. 브라우저가 "여러 파일 다운로드"를 물으면 허용하세요.`); },
     async phMove() { const k = +x, d = +el.dataset.d; [curPhotos[k], curPhotos[k + d]] = [curPhotos[k + d], curPhotos[k]]; await savePhotoOrder(); drawPhotos(); },
@@ -1123,8 +1272,8 @@ document.addEventListener('click', async e => {
       const p = curPost;
       const miss = NAVER_CHECKS.filter(([k]) => !p.naver?.[k]);
       if (miss.length) return toast('발행 확인 체크를 모두 해 주세요.', true);
-      if (!/^https?:\/\/(m\.)?blog\.naver\.com\//.test(p.naverUrl || '')) return toast('발행한 네이버 글 주소를 넣어 주세요.', true);
-      p.status = '발행완료'; if (!p.publishedAt) p.publishedAt = today(); touchPost(); saveNow(); render(); toast('발행 완료로 기록했어요.');
+      if (p.naverUrl && !/^https?:\/\/(m\.)?blog\.naver\.com\//.test(p.naverUrl)) return toast('주소가 네이버 블로그 주소가 아니에요.', true);
+      p.status = '발행완료'; p.publishedAt = p.publishedAt || today(); touchPost(); saveNow(); render(); toast('발행 완료로 기록했어요.');
     },
     backup: async () => {
       let photos = []; try { photos = await DB.all(); } catch (err) { }

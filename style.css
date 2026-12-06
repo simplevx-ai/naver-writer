@@ -110,3 +110,7 @@ td input,td select{padding:5px 7px;font-size:14px}
 .kpi div{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px}
 .kpi b{display:block;font-size:22px}
 .legend{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px}
+.pre{white-space:pre-wrap;word-break:break-word;font:inherit;font-size:14px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;margin:6px 0 0}
+details>summary{cursor:pointer}
+.kw-grade{font-weight:800}
+.grid2>*,.grid>*{min-width:0}
