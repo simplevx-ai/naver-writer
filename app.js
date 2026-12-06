@@ -1,6 +1,6 @@
 'use strict';
 /* 네이버 글쓰기 도우미 — 클로드는 자료 조사·기획·초안, 사람은 사실 입력·승인·검수·발행 */
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const LS_KEY = 'ngw_state_v1';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -39,6 +39,17 @@ const NAVER_CHECKS = [
   ['photos', '사진을 다 넣고 주황색 표시 줄을 지웠다']
 ];
 const STAGES = ['작업 전', '작업 중', '작업 후', '기타'];
+// 글 성격 5가지 (정보 글은 후기·홍보를 못 고름 — 겪지 않은 후기·정보 글 속 홍보 막기)
+const STYLES = {
+  정보형: ['원인·방법·기준', '결론을 첫 1~2문장에 쓰고, 원인 → 방법 → 판단 기준 → 주의사항 순서로. 판단 기준 표(마크다운 표) 1개 이상.'],
+  정리형: ['체크리스트·실수 피하기', '체크리스트(□ 항목)와 "이런 실수는 피하세요" 목록 중심. 소제목마다 짧은 목록 3~5개, 마지막에 한눈에 보는 정리.'],
+  호기심형: ['궁금증으로 시작', '고객이 실제로 궁금해하는 질문(또는 현장에서 실제로 있었던 상황)으로 시작해, 답을 하나씩 풀어 가는 이야기 흐름. 첫 문단 안에 답의 방향을 보여 주고, 낚시·과장 표현은 쓰지 않는다.'],
+  후기형: ['작업 순서대로', '현장 소개 → 기존 문제 → 작업 과정 → 쓴 자재·방법과 이유 → 완료 → 문의 안내 한 번.'],
+  홍보형: ['사례로 서비스 소개', '이 현장 사례를 근거로 업체의 시공 방법·장점을 자연스럽게 소개. 최고·1등·완벽 같은 과장 금지, 현장 정보에 있는 사실만. 끝에 문의 안내 한 번.']
+};
+const styleOpts = p => p.kind === '정보' ? ['정보형', '정리형', '호기심형'] : ['후기형', '홍보형', '호기심형', '정리형'];
+const styleOf = p => styleOpts(p).includes(p.style) ? p.style : styleOpts(p)[0];
+const SHORTS_URL = 'http://localhost:8791/';
 
 function defaultState() {
   return {
@@ -172,6 +183,7 @@ let postFilter = '전체';
 let cpSeq = 0;
 let factsOpen = false;
 let splitT;
+const openBoxes = new Set();
 
 /* ───────── 입력 칸 만들기 ───────── */
 function fld(label, path, o = {}) {
@@ -559,7 +571,8 @@ function newPost(kind, keyword) {
   const p = { id: uid(), v2: true, bizId: b.id, kind: isInfo ? '정보' : '시공후기', service: services(b)[0] || '', status: '작성중',
     created: new Date().toISOString(), updated: new Date().toISOString(),
     site: { date: today(), keyword: keyword || '' }, raw: '', title: '', titles: [], kwText: '', outline: '', body: '', tags: '', needs: '', review: '',
-    human: {}, naver: {}, okNums: [], naverUrl: '', publishedAt: '', photoCount: 0 };
+    human: {}, naver: {}, okNums: [], naverUrl: '', publishedAt: '', photoCount: 0,
+    style: isInfo ? '정보형' : '후기형', srcUrl: '', srcText: '', srcRaw: '', cards: '', thumbText: '', thumbPhoto: '0', shortTopic: '', shortExtra: '' };
   // 키워드에 서비스 이름이 들어 있으면 그 서비스로 맞춤
   if (keyword) {
     const nz = t => t.toLowerCase().replace(/티비/g, 'tv').replace(/\s/g, '');
@@ -572,7 +585,7 @@ async function openPost(id, step) {
   curPost = S.posts.find(p => p.id === id); if (!curPost) return;
   curBiz = curPost.bizId;
   try { curPhotos = await DB.byPost(id); } catch (e) { curPhotos = []; toast('사진을 불러오지 못했어요.', true); }
-  postStep = Math.min(4, step || curPost.step || 1); view = 'post'; cpSeq = 0; render(); scrollTo(0, 0);
+  postStep = Math.min(4, step || curPost.step || 1); view = 'post'; cpSeq = 0; cardImgs = []; render(); scrollTo(0, 0);
 }
 const pIdx = () => S.posts.indexOf(curPost);
 function siteOk(p) {
@@ -599,6 +612,7 @@ function sSite(p) {
   const head = `<div class="grid">
       ${fld('업체', `${P}.bizId`, { type: 'select', options: S.biz.map(x => [x.id, x.name]), rr: 1 })}
       ${fld('글 종류', `${P}.kind`, { type: 'select', options: [['시공후기', '현장 후기 (지역·현장)'], ['정보', '정보 글 (주제만으로)']], rr: 1 })}
+      ${fld('글 성격', `${P}.style`, { type: 'select', options: styleOpts(p).map(s => [s, `${s} — ${STYLES[s][0]}`]), help: p.kind === '정보' ? '정보 글은 후기형·홍보형을 고를 수 없어요 (겪지 않은 후기·정보 글 속 광고 막기).' : '' })}
       ${fld('서비스', `${P}.service`, { type: 'select', options: services(b) })}
       ${fld(p.kind === '정보' ? '주제 키워드' : '메인 키워드', `${P}.site.keyword`, { req: 1, ph: p.kind === '정보' ? '예: 티비 이전설치' : '예: 수성구 벽걸이 TV 설치' })}
     </div>`;
@@ -612,7 +626,7 @@ function sSite(p) {
       </div>
       ${fld('내가 현장에서 아는 사실·팁 (선택)', `${P}.site.detail`, { type: 'area', rows: 4, ph: '예: 이사 전날 브라켓 위치를 미리 정하면 당일이 빨라요 / 벽 속 전선 위치를 먼저 확인해요' })}
       ${fld('고객이 자주 묻는 것 (선택)', `${P}.site.customer`, { type: 'area', rows: 2, ph: '예: 기존 브라켓 다시 써도 되나요? 이사 업체가 떼어 주나요?' })}
-    </div>`;
+    </div>${srcBox(p)}`;
   }
   return `<div class="me-box"><div class="who me">✍️ 내가 할 일 — 실제 작업 사실만 적기</div>
   <div class="muted">클로드가 현장 상황을 <b>상상해서 채우지 못하게</b>, 실제로 한 것만 적으세요. 빈칸은 글에 안 들어가요. 여기 적은 숫자(인치·시간·개수)는 글에 써도 되는 숫자가 돼요.</div></div>
@@ -629,8 +643,35 @@ function sSite(p) {
     ${fld('한 작업 (순서대로)', `${P}.site.detail`, { type: 'area', rows: 4, ph: '예: 벽 안 전선 위치 확인 → 브라켓 수평 맞춰 고정 → TV 걸기 → 선 몰딩 정리' })}
     ${fld('특이사항 (실제 있었던 일)', `${P}.site.note`, { type: 'area', rows: 3, ph: '예: 타일이 두꺼워 앵커를 바꿈' })}
     ${fld('고객이 한 말·고민 (실제)', `${P}.site.customer`, { type: 'area', rows: 2, ph: '예: 아이가 있어서 선이 안 보였으면 좋겠다고 함' })}
-  </div>`;
+  </div>${srcBox(p)}`;
 }
+/* 🔗 내 홈페이지·플레이스 주소로 사실 채우기 — 클로드가 페이지를 읽고, 프로그램이 칸에 나눠 넣음 */
+function srcBox(p) {
+  const i = pIdx(); const P = `posts.${i}`; const has = (p.site?.ref || '').trim();
+  return `<details class="card" data-box="src" ${has || (p.srcRaw || '').trim() || openBoxes.has('src') ? 'open' : ''}><summary><b>🔗 내 홈페이지·플레이스 주소로 채우기</b> <span class="muted">(선택)</span></summary>
+    <div class="note">내 업체 페이지(홈페이지·네이버 플레이스·내 예전 글)만 넣으세요. <b>남의 블로그 주소는 넣지 마세요</b> — 남의 글을 옮긴 글이 되고, 비슷한 글로 걸릴 수 있어요.</div>
+    ${fld('주소', `${P}.srcUrl`, { type: 'url', ph: 'https://dandi1027.mycafe24.com/ 또는 플레이스 주소' })}
+    ${fld('페이지 글 직접 붙여넣기 (클로드가 주소를 못 읽을 때만)', `${P}.srcText`, { type: 'area', rows: 3, ph: '페이지를 열어 글을 전부 복사해 붙여넣기' })}
+    ${aiBox('fromUrl', '페이지에 적힌 사실만 뽑기', '요청문을 클로드에 붙여넣으면 페이지를 읽고 사실만 정리해 줘요. 답을 아래에 붙여넣고 [칸에 채우기]를 누르세요.', `${P}.srcRaw`, {
+      rows: 6, disabled: (p.srcUrl || '').trim() || (p.srcText || '').trim() ? '' : '주소나 페이지 글을 먼저 넣어 주세요.',
+      after: '<div class="row"><button class="b pri" data-a="srcApply">칸에 채우기</button></div>' })}
+    ${has ? fld('주소에서 가져온 사실 (글 재료로 들어가요 — 틀린 건 고치거나 지우세요)', `${P}.site.ref`, { type: 'area', rows: 5 }) : ''}
+  </details>`;
+}
+function parseSrc(t) {
+  t = String(t || '').replace(/\r/g, '').replace(/\*\*/g, '');
+  if (/^\s*못\s*읽음/.test(t.trim())) return { fail: true };
+  const part = {}; let cur = null;
+  for (const l of t.split('\n')) {
+    const h = l.match(/^\s*#*\s*\[\s*(업체|비용|사실\s*·?\s*팁|자주\s*묻는\s*것)\s*\]\s*$/);
+    if (h) { cur = h[1].replace(/\s/g, ''); part[cur] = []; continue; }
+    if (cur && l.trim()) part[cur].push(l.trim());
+  }
+  const get = (sec, key) => ((part[sec] || []).find(l => l.startsWith(key)) || '').replace(new RegExp('^' + key + '\\s*[:：]\\s*'), '').trim();
+  const list = sec => (part[sec] || []).map(l => l.replace(/^[-*•]\s*/, '').trim()).filter(l => l && !/^없음\.?$/.test(l));
+  return { name: get('업체', '이름'), region: get('업체', '지역'), svc: get('업체', '서비스'), cost: list('비용'), facts: list('사실·팁').concat(list('사실팁')), faq: list('자주묻는것') };
+}
+
 function sPhotos(p) {
   return `<div class="me-box"><div class="who me">✍️ 내가 할 일 — 직접 찍은 현장 사진 넣기</div>
   <div class="muted">찍은 시간 순서로 자동 정렬돼요. 단계(작업 전·중·후)와 한 줄 설명을 고르세요. 사진은 이 컴퓨터 안에만 저장되고, 긴 변 1600px로 줄여서 보관해요. 인터넷 사진·AI 그림은 넣지 마세요.</div>
@@ -801,7 +842,7 @@ function runChecks(p) {
   if (p.kind === '정보' && phoneIn) R.warn.push('정보성 글에는 전화번호·홍보 문구를 넣지 않는 게 좋아요.');
   if (p.kind === '시공후기' && b.phone && !phoneIn) R.warn.push('시공 후기 끝에 문의 전화가 없어요.');
   if (/^\s*\|.*\|\s*$/m.test(body) && p.kind !== '정보') R.ok.push('표가 있어요 (네이버에서 표로 다시 만들어야 할 수 있어요).');
-  if (p.kind === '정보' && !/^\s*\|.*\|\s*$/m.test(body)) R.warn.push('정보성 글은 판단 기준 표가 1개 이상 있으면 좋아요.');
+  if (styleOf(p) === '정보형' && !/^\s*\|.*\|\s*$/m.test(body)) R.warn.push('정보형 글은 판단 기준 표가 1개 이상 있으면 좋아요.');
   return R;
 }
 function sCheck(p) {
@@ -873,11 +914,150 @@ function sNaver(p) {
     <div class="preview"><h2 style="margin-top:0">${esc(p.title)}</h2>${toNaverHtml(p)}<p class="muted">${esc(p.tags)}</p></div>
   </div>
   ${curPhotos.length ? `<div class="card"><h3>사진 순서</h3><div class="photos">${curPhotos.map((ph, k) => `<div class="ph"><img src="${ph.data}" alt=""><div class="in"><b>사진${k + 1}</b><span class="muted">${esc(ph.stage)} ${esc(ph.caption)}</span><button class="b sm" data-a="dlPhoto" data-x="${k}">이 사진 저장</button></div></div>`).join('')}</div></div>` : ''}
+  ${cardBox(p)}
+  ${shortsBox(p)}
   <div class="me-box"><div class="who me">✍️ 발행 확인</div>
     ${NAVER_CHECKS.map(([k, t]) => fld(t, `posts.${i}.naver.${k}`, { type: 'check' })).join('')}
     ${fld('발행한 글 주소 (선택 — 넣으면 성과 화면에서 바로 열려요)', `posts.${i}.naverUrl`, { type: 'url', ph: 'https://blog.naver.com/...' })}
     <div class="row"><button class="b pri" data-a="markPublished">발행 완료로 기록</button>${p.status === '발행완료' ? '<span class="tag ok">발행 완료</span>' : ''}</div>
   </div>`;
+}
+
+/* ───────── 🖼 대표 이미지·카드뉴스 (브라우저 안에서 그림, 무료·키 없음) ───────── */
+const cleanLine = t => String(t || '').replace(/\*\*(.+?)\*\*/g, '$1').replace(/^\s*(?:[-*•□☐✔✅]|\d+[.)])\s*/, '').trim();
+function shortPoint(t, max = 40) {
+  t = cleanLine(t); const s = (t.match(/^.+?[.!?](?=\s|$)/) || [t])[0].replace(/[.]$/, '');
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max); const sp = cut.lastIndexOf(' ');
+  return (sp > max * 0.6 ? cut.slice(0, sp) : cut) + '…';
+}
+function cardsFromBody(p) {
+  const out = []; let cur = null;
+  for (const l of String(p.body || '').split('\n')) {
+    const h = l.match(/^\s*#{1,4}\s*(.+)$/);
+    if (h) { cur = { head: cleanLine(h[1]), pts: [] }; out.push(cur); continue; }
+    if (!cur || !l.trim() || /^\s*\[사진\s*\d+\]/.test(l) || /^\s*\|/.test(l) || cur.pts.length >= 3) continue;
+    const pt = shortPoint(l); if (pt.length >= 4) cur.pts.push(pt);
+  }
+  return out.filter(c => c.head).slice(0, 7).map(c => [c.head, ...c.pts].join('\n')).join('\n\n');
+}
+const parseCards = t => String(t || '').replace(/\r/g, '').split(/\n\s*\n/).map(b => b.split('\n').map(x => x.trim()).filter(Boolean)).filter(b => b.length).map(b => ({ head: b[0], pts: b.slice(1, 5) }));
+function cardNums(p) {
+  const allow = allowedNums(p);
+  (String(p.body || '').match(/\d+(?:[.,]\d+)*/g) || []).forEach(n => allow.add(normNum(n)));
+  const txt = (p.cards || '') + '\n' + (p.thumbText || '');
+  return [...new Set((txt.match(/\d+(?:[.,]\d+)*/g) || []).map(normNum))].filter(n => !allow.has(n));
+}
+function cardBox(p) {
+  const i = pIdx();
+  if (!(p.cards || '').trim() && (p.body || '').trim()) p.cards = cardsFromBody(p);
+  const bad = cardNums(p);
+  return `<details class="card" id="cardBox" data-box="cards" ${openBoxes.has('cards') ? 'open' : ''}><summary><b>🖼 대표 이미지·카드뉴스 만들기</b> <span class="muted">(선택 · 무료 · 이 기기 안에서 그림)</span></summary>
+    <div class="muted">대표 이미지는 글 첫 사진 자리에, 카드뉴스는 글 끝 정리 자리에 넣으면 좋아요. 그림은 글 내용으로만 만들어요 (AI 그림 아님).</div>
+    <div class="grid">
+      ${fld('대표 이미지 배경', `posts.${i}.thumbPhoto`, { type: 'select', options: [['0', '사진 없이 색 배경'], ...curPhotos.map((ph, k) => [String(k + 1), `사진${k + 1} — ${ph.stage}${ph.caption ? ' ' + ph.caption : ''}`])] })}
+      ${fld('대표 이미지 글자 (비우면 제목)', `posts.${i}.thumbText`, { ph: p.title || '' })}
+    </div>
+    ${fld('카드뉴스 내용 — 카드 한 장은 빈 줄로 나눠요. 첫 줄 = 소제목, 아래 줄 = 요점 (최대 4줄)', `posts.${i}.cards`, { type: 'area', rows: 10 })}
+    ${bad.length ? `<div class="res bad">⛔ 본문·현장 정보에 없는 숫자: ${bad.map(n => `<code>${esc(n)}</code>`).join(' ')} — 카드에서 고치세요.</div>` : ''}
+    <div class="row"><button class="b pri" data-a="makeCards">그림 만들기</button><button class="b" data-a="cardsFromBody">본문에서 다시 뽑기</button><button class="b" data-a="dlCards">그림 전부 저장</button></div>
+    <div class="photos" id="cardOut"></div>
+  </details>`;
+}
+const CFONT = '"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif';
+function wrapText(ctx, text, maxW) {
+  const out = []; let line = '';
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+    const tryL = line ? line + ' ' + word : word;
+    if (ctx.measureText(tryL).width <= maxW) { line = tryL; continue; }
+    if (line) out.push(line);
+    line = '';
+    for (const ch of word) { if (ctx.measureText(line + ch).width > maxW && line) { out.push(line); line = ''; } line += ch; }
+  }
+  if (line) out.push(line);
+  return out;
+}
+function fitText(ctx, text, maxW, maxLines, big, small, weight = 800) {
+  for (let f = big; f >= small; f -= 4) { ctx.font = `${weight} ${f}px ${CFONT}`; const L = wrapText(ctx, text, maxW); if (L.length <= maxLines) return { f, L }; }
+  ctx.font = `${weight} ${small}px ${CFONT}`; const L = wrapText(ctx, text, maxW); return { f: small, L: L.slice(0, maxLines) };
+}
+const loadImg = src => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; });
+async function drawThumb(p) {
+  const W = 1080, c = document.createElement('canvas'); c.width = c.height = W; const x = c.getContext('2d'); const b = bizOf(p.bizId);
+  const ph = curPhotos[+(p.thumbPhoto || 0) - 1];
+  if (ph) {
+    const im = await loadImg(ph.data); const s = Math.max(W / im.width, W / im.height);
+    x.drawImage(im, (W - im.width * s) / 2, (W - im.height * s) / 2, im.width * s, im.height * s);
+    const g = x.createLinearGradient(0, 0, 0, W); g.addColorStop(0, 'rgba(0,0,0,.10)'); g.addColorStop(.45, 'rgba(0,0,0,.35)'); g.addColorStop(1, 'rgba(0,0,0,.82)'); x.fillStyle = g; x.fillRect(0, 0, W, W);
+  } else {
+    const g = x.createLinearGradient(0, 0, W, W); g.addColorStop(0, '#0b3d2a'); g.addColorStop(1, '#03a94d'); x.fillStyle = g; x.fillRect(0, 0, W, W);
+  }
+  x.textBaseline = 'top';
+  x.font = `700 40px ${CFONT}`; const tag = b.name + (p.service ? ' · ' + p.service : ''); const tw = x.measureText(tag).width;
+  x.fillStyle = 'rgba(255,255,255,.92)'; x.beginPath(); x.roundRect ? x.roundRect(70, 70, tw + 56, 72, 36) : x.rect(70, 70, tw + 56, 72); x.fill();
+  x.fillStyle = '#0b3d2a'; x.fillText(tag, 98, 86);
+  const { f, L } = fitText(x, (p.thumbText || p.title || '').trim(), W - 160, 4, 96, 56);
+  const lh = f * 1.3; let y = W - 110 - lh * L.length;
+  x.fillStyle = '#fff'; x.shadowColor = 'rgba(0,0,0,.45)'; x.shadowBlur = 12;
+  L.forEach(l => { x.fillText(l, 80, y); y += lh; });
+  x.shadowBlur = 0; x.fillStyle = '#2fd07a'; x.fillRect(80, W - 92, 120, 10);
+  return c;
+}
+function drawCard(card, k, n, p) {
+  const W = 1080, c = document.createElement('canvas'); c.width = c.height = W; const x = c.getContext('2d'); const b = bizOf(p.bizId);
+  x.fillStyle = '#f7faf8'; x.fillRect(0, 0, W, W); x.fillStyle = '#03a94d'; x.fillRect(0, 0, W, 22);
+  x.textBaseline = 'top';
+  x.font = `700 36px ${CFONT}`; x.fillStyle = '#8a959f'; const pg = `${k}/${n}`; x.fillText(pg, W - 80 - x.measureText(pg).width, 70);
+  const H = fitText(x, card.head, W - 160, 3, 76, 52); let y = 150; const hl = H.f * 1.28;
+  x.fillStyle = '#1d2329'; H.L.forEach(l => { x.font = `800 ${H.f}px ${CFONT}`; x.fillText(l, 80, y); y += hl; });
+  y += 18; x.fillStyle = '#03a94d'; x.fillRect(80, y, 110, 10); y += 64;
+  const room = W - 150 - y; let f = 56, blocks;
+  for (; f >= 34; f -= 2) {
+    x.font = `600 ${f}px ${CFONT}`; blocks = card.pts.map(t => wrapText(x, t, W - 250));
+    const h = blocks.reduce((a, L) => a + L.length * f * 1.45 + f * 0.7, 0); if (h <= room) break;
+  }
+  card.pts.forEach((t, j) => {
+    x.fillStyle = '#03a94d'; x.beginPath(); x.arc(104, y + f * 0.62, f * 0.52, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#fff'; x.font = `800 ${Math.round(f * 0.62)}px ${CFONT}`; const nn = String(j + 1); x.fillText(nn, 104 - x.measureText(nn).width / 2, y + f * 0.62 - f * 0.36);
+    x.fillStyle = '#2b333b'; x.font = `600 ${f}px ${CFONT}`;
+    (blocks[j] || []).forEach(l => { x.fillText(l, 160, y); y += f * 1.45; }); y += f * 0.7;
+  });
+  x.fillStyle = '#e3e9e6'; x.fillRect(80, W - 130, W - 160, 2);
+  x.font = `700 34px ${CFONT}`; x.fillStyle = '#5d6873'; x.fillText(b.name, 80, W - 100);
+  const kw = (p.site?.keyword || '').trim(); if (kw) { x.fillStyle = '#03a94d'; x.fillText('#' + kw.replace(/\s+/g, ''), W - 80 - x.measureText('#' + kw.replace(/\s+/g, '')).width, W - 100); }
+  return c;
+}
+let cardImgs = [];
+async function makeCards(p) {
+  const cards = parseCards(p.cards); const out = [];
+  out.push({ name: '대표', c: await drawThumb(p) });
+  cards.forEach((cd, k) => out.push({ name: '카드' + pad(k + 1), c: drawCard(cd, k + 1, cards.length, p) }));
+  const base = `${(p.site?.date || today()).replace(/-/g, '')}_${(p.site?.keyword || p.service || '글').replace(/\s+/g, '')}`;
+  cardImgs = out.map(o => ({ name: `${base}_${o.name}.jpg`, data: o.c.toDataURL('image/jpeg', 0.9) }));
+  const box = $('#cardOut'); if (box) box.innerHTML = cardImgs.map((o, k) => `<div class="ph"><img src="${o.data}" alt="${esc(o.name)}" style="height:auto;aspect-ratio:1"><div class="in"><b>${k ? '카드 ' + k : '대표 이미지'}</b><button class="b sm" data-a="dlCard" data-x="${k}">이 그림 저장</button></div></div>`).join('');
+  return cardImgs.length;
+}
+
+/* ───────── 🎬 쇼츠메이커로 넘기기 (집 PC 쇼츠메이커 화면에 주제·요점을 채워 엶) ───────── */
+function shortsExtraOf(p) {
+  const b = bizOf(p.bizId); const pts = parseCards(p.cards || cardsFromBody(p));
+  let s = '내 블로그 글 요점만 써라. 검색해서 다른 사실·숫자를 덧붙이지 마라.\n' + pts.map(c => '- ' + c.head + (c.pts[0] ? ': ' + c.pts[0] : '')).join('\n');
+  const tail = `\n마지막에 '${b.name}' 이름을 한 번 넣기.`;
+  if (s.length + tail.length > 500) s = s.slice(0, 500 - tail.length - 1).replace(/\n[^\n]*$/, '');
+  return s + tail;
+}
+function shortsBox(p) {
+  const i = pIdx();
+  if (!(p.shortTopic || '').trim()) p.shortTopic = (p.title || p.site?.keyword || '').slice(0, 200);
+  if (!(p.shortExtra || '').trim() && (p.body || '').trim()) p.shortExtra = shortsExtraOf(p);
+  const url = SHORTS_URL + '#t=' + encodeURIComponent(p.shortTopic || '') + '&x=' + encodeURIComponent(p.shortExtra || '');
+  return `<details class="card" data-box="shorts" ${openBoxes.has('shorts') ? 'open' : ''}><summary><b>🎬 이 글로 쇼츠 만들기</b> <span class="muted">(쇼츠메이커로 넘기기)</span></summary>
+    <div class="muted">주제와 글 요점을 쇼츠메이커 주문 칸에 채워서 열어요. 쇼츠메이커는 <b>집 PC에서 '화면열기_PC.bat'을 켠 뒤</b>에만 열려요. 폰에서는 [주제 복사]·[추가 요청 복사]로 옮기세요.</div>
+    ${fld('주제 (200자까지)', `posts.${i}.shortTopic`)}
+    ${fld('추가 요청 (500자까지)', `posts.${i}.shortExtra`, { type: 'area', rows: 6, count: 1 })}
+    <div class="row"><a class="btn b pri" id="shortsLink" href="${esc(url)}" target="_blank" rel="noopener">쇼츠메이커에 채워서 열기 ↗</a>
+      <button class="b" data-a="cpShortTopic">주제 복사</button><button class="b" data-a="cpShortExtra">추가 요청 복사</button><button class="b sm" data-a="shortsReset">글에서 다시 뽑기</button></div>
+  </details>`;
 }
 
 /* ───────── 🤖 클로드 요청문 ───────── */
@@ -903,11 +1083,15 @@ function factsBlock() {
 function siteBlock(p) {
   const s = p.site || {};
   if (p.kind === '정보') {
-    const L = [['주제 키워드', s.keyword], ['서비스', p.service], ['지역', s.region], ['내 비용 기준(확인된 것)', s.size], ['내가 아는 사실·팁', s.detail], ['고객이 자주 묻는 것', s.customer], ['글 종류', '정보 글(원인·방법·비용 기준·주의사항·비교)']];
-    return '[주제 정보 — 여기 적힌 사실과 숫자만 쓸 수 있음. 없는 비용·시간·경력은 지어내지 말 것]\n' + L.filter(x => x[1] && String(x[1]).trim()).map(x => `- ${x[0]}: ${String(x[1]).trim()}`).join('\n');
+    const L = [['주제 키워드', s.keyword], ['서비스', p.service], ['지역', s.region], ['내 비용 기준(확인된 것)', s.size], ['내가 아는 사실·팁', s.detail], ['고객이 자주 묻는 것', s.customer], ['글 종류', `정보 글 · ${styleOf(p)}`]];
+    return '[주제 정보 — 여기 적힌 사실과 숫자만 쓸 수 있음. 없는 비용·시간·경력은 지어내지 말 것]\n' + L.filter(x => x[1] && String(x[1]).trim()).map(x => `- ${x[0]}: ${String(x[1]).trim()}`).join('\n') + refBlock(p);
   }
-  const L = [['작업 날짜', s.date], ['지역', s.region], ['아파트·건물', s.apt], ['서비스', p.service], ['작업 종류', s.work], ['크기·규격', s.size], ['벽면·설치 환경', s.wall], ['한 작업', s.detail], ['작업 시간(실제)', s.duration], ['특이사항', s.note], ['고객이 한 말(실제)', s.customer], ['메인 키워드', s.keyword], ['글 종류', p.kind === '정보' ? '정보성 글(원인·기준·비교)' : '시공 후기']];
-  return '[현장 정보 — 실제 사실. 여기 없는 내용은 지어내지 말 것]\n' + L.filter(x => x[1] && String(x[1]).trim()).map(x => `- ${x[0]}: ${String(x[1]).trim()}`).join('\n');
+  const L = [['작업 날짜', s.date], ['지역', s.region], ['아파트·건물', s.apt], ['서비스', p.service], ['작업 종류', s.work], ['크기·규격', s.size], ['벽면·설치 환경', s.wall], ['한 작업', s.detail], ['작업 시간(실제)', s.duration], ['특이사항', s.note], ['고객이 한 말(실제)', s.customer], ['메인 키워드', s.keyword], ['글 종류', `시공 후기 · ${styleOf(p)}`]];
+  return '[현장 정보 — 실제 사실. 여기 없는 내용은 지어내지 말 것]\n' + L.filter(x => x[1] && String(x[1]).trim()).map(x => `- ${x[0]}: ${String(x[1]).trim()}`).join('\n') + refBlock(p);
+}
+function refBlock(p) {
+  const r = (p.site?.ref || '').trim();
+  return r ? `\n\n[내 업체 페이지에서 가져온 사실${p.srcUrl ? ' (' + p.srcUrl + ')' : ''} — 업체 소개·서비스 설명에만 쓰고, 이 현장에서 한 일처럼 쓰지 말 것]\n${r}` : '';
 }
 function photoBlock() {
   return curPhotos.length ? '[사진 목록 — 내가 직접 찍은 현장 사진]\n' + curPhotos.map((x, k) => `- 사진${k + 1}: ${x.stage}${x.caption ? ' — ' + x.caption : ''}`).join('\n') : '[사진 목록]\n(사진 없음 — 사진 자리를 만들지 말 것)';
@@ -923,7 +1107,7 @@ function rulesBlock(b, p) {
 - 문단은 짧게, 한 줄에 한두 문장. 모바일에서 읽기 쉽게.
 - 사진과 본문 내용이 맞아야 한다.
 - 금지 표현: ${bannedList(b).join(', ')}
-${p ? (p.kind === '정보' ? '- 정보성 글: 결론을 첫 1~2문장에, 판단 기준 표(마크다운 표) 1개 이상, 전화번호·홍보 문구는 넣지 않는다.' : `- 시공 후기: 현장 소개 → 기존 문제 → 작업 과정 → 쓴 자재·방법과 이유 → 완료 → 문의 안내(전화 ${b.phone}) 한 번.`) : ''}
+${p ? (p.kind === '정보' ? '- 정보성 글: 전화번호·홍보 문구는 넣지 않는다.' : `- 시공 후기: 실제 이 현장 이야기. 문의 안내(전화 ${b.phone})는 끝에 한 번.`) + `\n- 글 성격 「${styleOf(p)}」: ${STYLES[styleOf(p)][1]}` : ''}
 
 ${NUM_RULE}`;
 }
@@ -1056,6 +1240,30 @@ ${factsBlock()}
 [말투 참고용 — 내가 직접 쓴 글. 문장 복사 금지]
 ${origBlock(b.id)}`;
   },
+  fromUrl() {
+    const p = curPost; const u = (p.srcUrl || '').trim(); const tx = (p.srcText || '').trim();
+    return `${u ? `아래 [주소]의 페이지를 직접 열어 읽고${tx ? ', 못 열면 아래 [페이지 글]을 읽고' : ''}` : '아래 [페이지 글]을 읽고'}, 그 페이지에 실제로 적힌 사실만 정리해 줘.
+이 정보는 내 업체(${bizOf(p.bizId).name}) 블로그 글 "${(p.site?.keyword || p.service || '').trim()}"의 재료로 쓴다.
+
+조건:
+- 페이지에 없는 내용은 쓰지 마라. 추측·일반 상식 덧붙이기 금지.
+- 가격·시간·개수 같은 숫자는 페이지에 적힌 그대로만. 없으면 '없음'.
+- 페이지 문장을 그대로 옮기지 말고 짧은 사실로.
+- 경력 연수·A/S 기간·시공 건수는 적지 마라.
+${u && !tx ? '- 주소를 열 수 없으면 다른 말 없이 "못 읽음" 한 줄만 답하라.\n' : ''}- 아래 형식 그대로. 앞뒤 인사말 금지.
+
+[업체]
+이름:
+지역:
+서비스:
+[비용]
+-
+[사실·팁]
+-
+[자주 묻는 것]
+-
+${u ? `\n[주소]\n${u}\n` : ''}${tx ? `\n[페이지 글]\n${tx.slice(0, 12000)}` : ''}`;
+  },
   kwgen() {
     const K = S.kw; const b = bizOf(K.bizId);
     return `너는 네이버 블로그 키워드 분석가다. 씨앗 단어 "${K.seed}"로 내 업체 블로그에 쓸 검색 키워드 후보 50개를 뽑아 줘.
@@ -1178,7 +1386,10 @@ document.addEventListener('input', e => {
   save(); updCounts();
   if (curPost && p === `posts.${pIdx()}.raw`) { clearTimeout(splitT); splitT = setTimeout(() => { if (applySplit(false)) toast('제목·키워드·구성·본문·태그로 나눴어요.'); }, 600); }
   if (view === 'stats') statsTotals();
+  if (curPost && /\.short(Topic|Extra)$/.test(p)) { const a = $('#shortsLink'); if (a) a.href = SHORTS_URL + '#t=' + encodeURIComponent(curPost.shortTopic || '') + '&x=' + encodeURIComponent((curPost.shortExtra || '').slice(0, 500)); }
+  if (curPost && /\.(cards|thumbText|thumbPhoto)$/.test(p)) cardImgs = [];
 });
+document.addEventListener('toggle', e => { const k = e.target.dataset?.box; if (k) e.target.open ? openBoxes.add(k) : openBoxes.delete(k); }, true);
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.id === 'photoInput') { addPhotos(el.files); el.value = ''; return; }
@@ -1257,6 +1468,33 @@ document.addEventListener('click', async e => {
       toast(['제목 복사 → 네이버 제목 칸에 붙여넣으세요.', '본문 복사 → 네이버 본문에 붙여넣으세요.', '해시태그 복사 → 네이버 태그 칸에 붙여넣으세요.'][k]);
       cpSeq = k + 1; const btn = el; if (btn) btn.textContent = '② ' + ['제목 복사', '본문 복사', '해시태그 복사', '처음부터 다시 (제목)'][cpSeq];
     },
+    srcApply() {
+      const p = curPost; const r = parseSrc(p.srcRaw);
+      if (r.fail) return toast('클로드가 주소를 못 읽었어요. 페이지 글을 복사해 [페이지 글] 칸에 붙여넣고 요청문을 다시 복사하세요.', true);
+      const lines = [r.name && '업체 이름: ' + r.name, r.svc && '서비스: ' + r.svc, ...r.cost.map(x => '비용(페이지에 적힌 것): ' + x), ...r.facts, ...r.faq.map(x => '자주 묻는 것: ' + x)].filter(Boolean);
+      if (!lines.length) return toast('답에서 [업체]·[사실·팁] 같은 칸을 못 찾았어요. 형식 그대로 받은 답인지 확인하세요.', true);
+      p.site = p.site || {}; p.site.ref = lines.join('\n');
+      if (!(p.site.region || '').trim() && r.region && !/^없음/.test(r.region)) p.site.region = r.region;
+      if (p.kind === '정보' && !(p.site.size || '').trim() && r.cost.length) p.site.size = r.cost.join(' / ');
+      if (p.kind === '정보' && !(p.site.customer || '').trim() && r.faq.length) p.site.customer = r.faq.join('\n');
+      openBoxes.add('src'); touchPost(); saveNow(); render(); scrollTo(0, y); toast(`사실 ${lines.length}줄을 채웠어요. 틀린 줄은 고치거나 지우세요.`);
+    },
+    async makeCards() {
+      const bad = cardNums(curPost); openBoxes.add('cards');
+      if (bad.length) { render(); scrollTo(0, y); return toast(`본문에 없는 숫자(${bad.join(', ')})가 카드에 있어요. 고친 뒤 다시 누르세요.`, true); }
+      if (!parseCards(curPost.cards).length && !(curPost.thumbText || curPost.title)) return toast('카드 내용이나 제목이 없어요.', true);
+      try { const n = await makeCards(curPost); toast(`그림 ${n}장을 만들었어요. 저장해서 네이버에 사진처럼 넣으세요.`); } catch (err) { toast('그림을 만들지 못했어요.', true); }
+    },
+    cardsFromBody() { if ((curPost.cards || '').trim() && !confirm('지금 카드 내용을 본문에서 새로 뽑은 것으로 바꿀까요?')) return; curPost.cards = cardsFromBody(curPost); openBoxes.add('cards'); saveNow(); render(); scrollTo(0, y); },
+    dlCard() { const o = cardImgs[+x]; if (o) download(o.name, o.data); },
+    async dlCards() {
+      if (!cardImgs.length) await A.makeCards(); if (!cardImgs.length) return;
+      for (const o of cardImgs) { download(o.name, o.data); await new Promise(r => setTimeout(r, 350)); }
+      toast(`그림 ${cardImgs.length}장 저장. 브라우저가 "여러 파일 다운로드"를 물으면 허용하세요.`);
+    },
+    async cpShortTopic() { toast((await copyText(curPost.shortTopic || '')) ? '주제를 복사했어요. 쇼츠메이커 [주제] 칸에 붙여넣으세요.' : '복사 실패', false); },
+    async cpShortExtra() { toast((await copyText(curPost.shortExtra || '')) ? '추가 요청을 복사했어요. 쇼츠메이커 [추가 요청] 칸에 붙여넣으세요.' : '복사 실패', false); },
+    shortsReset() { curPost.shortTopic = ''; curPost.shortExtra = ''; openBoxes.add('shorts'); saveNow(); render(); scrollTo(0, y); },
     recheck() { render(); scrollTo(0, y); toast('다시 검사했어요.'); },
     okNum() { curPost.okNums = [...new Set([...(curPost.okNums || []), x])]; saveNow(); render(); scrollTo(0, y); },
     markChecked() { curPost.status = '검수완료'; touchPost(); saveNow(); postStep = 4; curPost.step = 4; cpSeq = 0; render(); scrollTo(0, 0); toast('검수 완료 — 이제 네이버에 직접 올리세요.'); },
