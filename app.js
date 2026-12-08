@@ -1,6 +1,6 @@
 'use strict';
 /* 네이버 글쓰기 도우미 — 클로드는 자료 조사·기획·초안, 사람은 사실 입력·승인·검수·발행 */
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 const LS_KEY = 'ngw_state_v1';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -215,8 +215,9 @@ function aiBox(key, title, desc, resultPath, o = {}) {
       <button class="b" data-a="copyPrompt" data-k="${key}" ${o.disabled ? 'disabled' : ''}>① 요청문 복사</button>
       <button class="b" data-a="openClaude">② 클로드 열기</button>
       <button class="b sm" data-a="showPrompt" data-k="${key}">요청문 미리 보기</button>
+      <button class="b sm" data-a="clConnect">🔗 연결하기</button>
     </div>
-    <div class="muted" data-cst="${key}" style="font-size:13px">⚡ 바로 받기: 집 PC 클로드(내 계정)가 요청문대로 써서 아래 칸에 넣어 줘요. 집 PC가 꺼져 있으면 ①·② 예전 방식으로.</div>
+    <div class="muted" data-cst="${key}" style="font-size:13px">⚡ 바로 받기: 집 PC 클로드(내 계정)가 요청문대로 써서 아래 칸에 넣어 줘요. 처음 쓰는 기기는 🔗 연결하기 한 번. 집 PC가 꺼져 있으면 ①·② 예전 방식으로.</div>
     ${o.disabled ? `<div class="note bad">${o.disabled}</div>` : ''}
     <div class="me-box" style="margin-bottom:0">
       <div class="who me">✍️ 내가 할 일 — 클로드 답을 아래에 붙여넣기</div>
@@ -231,8 +232,28 @@ function aiBox(key, title, desc, resultPath, o = {}) {
  * ONE LIFE 앱과 같은 시트 스크립트('통화후문자전송' v39 claudeAsk·claudeGet)를 쓴다. 시트 주소·비밀 키는 같은 폰의 ONE LIFE 설정에서 읽는다
  * (같은 주소 simplevx-ai.github.io라 브라우저 저장소를 같이 씀). 집 PC 처리기(클로드글처리기/claude_queue.py)가 사장님 계정 Claude Code로 쓴다. */
 const claudeJob = { busy: null, stop: false };
+// v1.6.0: 연결 링크(ONE LIFE ⚙️ 설정 → 🔗 연결 링크 만들기)를 한 번 열면 이 기기가 기억한다(localStorage 'claudeLink', 글쓰기 전용 코드)
+function clSaveLink(text) {
+  const m = String(text || '').trim().match(/(?:#cl=)?([A-Za-z0-9_-]{20,})\s*$/); if (!m) return false;
+  try {
+    let b = m[1].replace(/-/g, '+').replace(/_/g, '/'); while (b.length % 4) b += '=';
+    const o = JSON.parse(atob(b));
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(o.u) || !/^[a-f0-9]{20,}$/.test(o.t)) return false;
+    localStorage.setItem('claudeLink', JSON.stringify({ u: o.u, t: o.t, at: Date.now() })); return true;
+  } catch { return false; }
+}
+if (/^#cl=/.test(location.hash)) {
+  const okLink = clSaveLink(location.hash);
+  history.replaceState(null, '', location.pathname + location.search);
+  setTimeout(() => toast(okLink ? '✅ 클로드 연결됨 — 이 기기에서 ⚡ 바로 받기를 쓸 수 있어요.' : '연결 링크가 잘못됐어요. ONE LIFE 설정에서 다시 만들어 주세요.', !okLink), 800);
+}
+async function claudeConn() {
+  let l = null; try { l = JSON.parse(localStorage.getItem('claudeLink') || 'null'); } catch { }
+  if (l && l.u && l.t) return { url: l.u, ct: l.t };
+  return oneLifeSheet();
+}
 async function oneLifeSheet() {
-  const none = '이 폰(브라우저)에 ONE LIFE 앱의 시트 연결 설정이 없어요. ONE LIFE 앱 ⚙️ 설정에 시트 주소·비밀 키를 넣은 같은 폰·같은 브라우저에서 써 주세요.';
+  const none = '이 기기는 아직 클로드 연결이 안 돼 있어요. [🔗 연결하기]를 눌러 연결 링크를 넣어 주세요(한 번만).';
   if (indexedDB.databases) { const l = await indexedDB.databases(); if (!l.some(d => d.name === 'onelife')) throw new Error(none); }
   const db = await new Promise((res, rej) => { const r = indexedDB.open('onelife'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   try {
@@ -245,10 +266,11 @@ async function oneLifeSheet() {
 async function sheetCall(cfg, action, extra) {
   const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 40000);
   let t;
-  try { t = await (await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, kind: '연결 테스트', action, ...extra }), signal: ac.signal })).text(); }
+  const body = cfg.ct ? { ct: cfg.ct, action, ...extra } : { key: cfg.key, kind: '연결 테스트', action, ...extra };
+  try { t = await (await fetch(cfg.url, { method: 'POST', body: JSON.stringify(body), signal: ac.signal })).text(); }
   catch (e) { throw new Error(e && e.name === 'AbortError' ? '시트 연결이 너무 느려요(40초). 잠시 뒤 다시 눌러 주세요.' : '인터넷 연결을 확인해 주세요.'); }
   finally { clearTimeout(timer); }
-  if (t.trim() === 'denied') throw new Error('ONE LIFE 시트 비밀 키가 달라요.');
+  if (t.trim() === 'denied') throw new Error(cfg.ct ? '연결 코드가 맞지 않아요. 새 연결 링크를 넣어 주세요.' : 'ONE LIFE 시트 비밀 키가 달라요.');
   let d; try { d = JSON.parse(t); } catch { throw new Error('시트 응답을 읽지 못했어요.'); }
   if (!d.ok) throw new Error(d.error === 'denied' ? 'ONE LIFE 시트 비밀 키가 달라요.' : d.error || '시트 오류');
   return d;
@@ -1488,7 +1510,7 @@ document.addEventListener('click', async e => {
       if (claudeJob.busy === k) { claudeJob.stop = true; say('멈추는 중…'); return; }
       if (claudeJob.busy) return toast('다른 칸에서 클로드가 쓰는 중이에요. 끝나면 눌러 주세요.', true);
       const t = PROMPTS[k]?.(); if (!t) return toast('요청문을 만들 수 없어요.', true);
-      let cfg; try { cfg = await oneLifeSheet(); } catch (err) { say('⚠️ ' + err.message); return toast(err.message, true); }
+      let cfg; try { cfg = await claudeConn(); } catch (err) { say('⚠️ ' + err.message); A.clConnect(); return; }
       claudeJob.busy = k; claudeJob.stop = false; el.textContent = '⏹ 멈추기 (클로드가 쓰는 중)';
       try {
         const text = await claudeAskWait(cfg, t, '네이버 글쓰기 ' + k, say);
@@ -1504,6 +1526,17 @@ document.addEventListener('click', async e => {
       const t = PROMPTS[el.dataset.k]?.() || '';
       $('#modal').innerHTML = `<div class="modal" data-a="bgClose"><div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">요청문 미리 보기 (${t.length.toLocaleString()}자)</h3><button class="b" data-a="closeModal">닫기</button></div><textarea readonly rows="24">${esc(t)}</textarea></div></div>`;
     },
+    clConnect() {
+      let l = null; try { l = JSON.parse(localStorage.getItem('claudeLink') || 'null'); } catch { }
+      $('#modal').innerHTML = `<div class="modal" data-a="bgClose"><div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">🔗 클로드 연결 (이 기기에 한 번만)</h3><button class="b" data-a="closeModal">닫기</button></div>
+        <div class="muted" style="margin:8px 0">${l ? '✅ 이 기기는 연결돼 있어요. 다시 넣으면 바뀌어요.' : '이 기기는 아직 연결이 안 돼 있어요.'}</div>
+        <ol class="muted" style="padding-left:18px;margin:6px 0"><li>폰의 <b>ONE LIFE</b> 앱 → ⚙️ 설정 → <b>🔗 연결 링크 만들기</b></li><li>📤 보내기로 이 기기에 보내서(예: 카톡 나에게) <b>링크를 열면 끝</b>이에요.</li><li>또는 그 링크를 복사해 아래 칸에 붙여넣고 [연결]을 눌러도 돼요.</li></ol>
+        <input id="clIn" placeholder="https://simplevx-ai.github.io/naver-writer/#cl=…" style="width:100%">
+        <div class="row" style="margin-top:8px"><button class="b ai" data-a="clSave">연결</button>${l ? '<button class="b" data-a="clForget">이 기기 연결 끊기</button>' : ''}</div>
+        <div class="muted" style="font-size:12px;margin-top:6px">한 번 연결하면 이 기기(이 브라우저)가 기억해요. 링크엔 글쓰기 전용 코드만 있어 시트 자료는 못 봐요. 남에게 보내지 마세요.</div></div></div>`;
+    },
+    clSave() { const ok = clSaveLink($('#clIn')?.value); toast(ok ? '✅ 연결했어요. 이제 ⚡ 바로 받기를 누르세요.' : '링크가 맞지 않아요. ONE LIFE 설정에서 만든 링크 전체를 붙여넣어 주세요.', !ok); if (ok) $('#modal').innerHTML = ''; },
+    clForget() { localStorage.removeItem('claudeLink'); toast('이 기기 연결을 끊었어요.'); $('#modal').innerHTML = ''; },
     closeModal() { $('#modal').innerHTML = ''; },
     bgClose() { if (e.target === el) $('#modal').innerHTML = ''; },
     dlGuide() { const b = bizOf(curBiz); download(`${b.name}_글쓰기안내서.md`, S.guide[b.id] || ''); },
