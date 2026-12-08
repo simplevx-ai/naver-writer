@@ -1,6 +1,6 @@
 'use strict';
 /* 네이버 글쓰기 도우미 — 클로드는 자료 조사·기획·초안, 사람은 사실 입력·승인·검수·발행 */
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const LS_KEY = 'ngw_state_v1';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -211,10 +211,12 @@ function aiBox(key, title, desc, resultPath, o = {}) {
     <div class="who ai">🤖 클로드가 할 일 — ${title}</div>
     <div class="muted">${desc}</div>
     <div class="row">
-      <button class="b ai" data-a="copyPrompt" data-k="${key}" ${o.disabled ? 'disabled' : ''}>① 요청문 복사</button>
+      <button class="b ai" data-a="claudeRun" data-k="${key}" data-p="${resultPath}" ${o.disabled ? 'disabled' : ''}>⚡ 클로드로 바로 받기</button>
+      <button class="b" data-a="copyPrompt" data-k="${key}" ${o.disabled ? 'disabled' : ''}>① 요청문 복사</button>
       <button class="b" data-a="openClaude">② 클로드 열기</button>
       <button class="b sm" data-a="showPrompt" data-k="${key}">요청문 미리 보기</button>
     </div>
+    <div class="muted" data-cst="${key}" style="font-size:13px">⚡ 바로 받기: 집 PC 클로드(내 계정)가 요청문대로 써서 아래 칸에 넣어 줘요. 집 PC가 꺼져 있으면 ①·② 예전 방식으로.</div>
     ${o.disabled ? `<div class="note bad">${o.disabled}</div>` : ''}
     <div class="me-box" style="margin-bottom:0">
       <div class="who me">✍️ 내가 할 일 — 클로드 답을 아래에 붙여넣기</div>
@@ -223,6 +225,50 @@ function aiBox(key, title, desc, resultPath, o = {}) {
       ${o.after || ''}
     </div>
   </div>`;
+}
+
+/* ───────── ⚡ 집 PC 클로드로 바로 받기 (v1.5.0, 2026-12-08 사장님: "기본 내용만 적고 클릭만 하면 프롬프트로 글 작성. 클로드는 내 계정으로") ─────────
+ * ONE LIFE 앱과 같은 시트 스크립트('통화후문자전송' v39 claudeAsk·claudeGet)를 쓴다. 시트 주소·비밀 키는 같은 폰의 ONE LIFE 설정에서 읽는다
+ * (같은 주소 simplevx-ai.github.io라 브라우저 저장소를 같이 씀). 집 PC 처리기(클로드글처리기/claude_queue.py)가 사장님 계정 Claude Code로 쓴다. */
+const claudeJob = { busy: null, stop: false };
+async function oneLifeSheet() {
+  const none = '이 폰(브라우저)에 ONE LIFE 앱의 시트 연결 설정이 없어요. ONE LIFE 앱 ⚙️ 설정에 시트 주소·비밀 키를 넣은 같은 폰·같은 브라우저에서 써 주세요.';
+  if (indexedDB.databases) { const l = await indexedDB.databases(); if (!l.some(d => d.name === 'onelife')) throw new Error(none); }
+  const db = await new Promise((res, rej) => { const r = indexedDB.open('onelife'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  try {
+    if (!db.objectStoreNames.contains('settings')) throw new Error(none);
+    const v = await new Promise((res, rej) => { const q = db.transaction('settings').objectStore('settings').get('sheet'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    const c = v && v.value; if (!c || !c.url || !c.key) throw new Error(none);
+    return c;
+  } finally { db.close(); }
+}
+async function sheetCall(cfg, action, extra) {
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 40000);
+  let t;
+  try { t = await (await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, kind: '연결 테스트', action, ...extra }), signal: ac.signal })).text(); }
+  catch (e) { throw new Error(e && e.name === 'AbortError' ? '시트 연결이 너무 느려요(40초). 잠시 뒤 다시 눌러 주세요.' : '인터넷 연결을 확인해 주세요.'); }
+  finally { clearTimeout(timer); }
+  if (t.trim() === 'denied') throw new Error('ONE LIFE 시트 비밀 키가 달라요.');
+  let d; try { d = JSON.parse(t); } catch { throw new Error('시트 응답을 읽지 못했어요.'); }
+  if (!d.ok) throw new Error(d.error === 'denied' ? 'ONE LIFE 시트 비밀 키가 달라요.' : d.error || '시트 오류');
+  return d;
+}
+async function claudeAskWait(cfg, prompt, app, say, ms = 20 * 60000) {
+  say('집 PC 클로드에 맡기는 중…');
+  const a = await sheetCall(cfg, 'claudeAsk', { prompt, app });
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    await new Promise(r => setTimeout(r, 6000));
+    if (claudeJob.stop) { try { await sheetCall(cfg, 'claudeGet', { id: a.id, cancel: true }); } catch { } throw new Error('멈췄어요'); }
+    let g; try { g = await sheetCall(cfg, 'claudeGet', { id: a.id }); } catch { continue; }
+    const sec = Math.round((Date.now() - t0) / 1000);
+    if (g.status === '완료' && g.text) return g.text;
+    if (g.status === '실패') throw new Error('집 PC 클로드가 못 썼어요: ' + (g.why || '이유 모름'));
+    if (g.status === '취소') throw new Error('멈췄어요');
+    say(g.status === '대기' ? `집 PC가 가져가길 기다리는 중… ${sec}초` : `집 PC 클로드가 쓰는 중… ${sec}초 (보통 1~3분, 이 화면을 떠나도 돼요)`);
+  }
+  try { await sheetCall(cfg, 'claudeGet', { id: a.id, cancel: true }); } catch { }
+  throw new Error('20분 안에 답이 안 와서 멈췄어요');
 }
 
 /* ───────── 그리기 ───────── */
@@ -1435,6 +1481,25 @@ document.addEventListener('click', async e => {
       toast(ok ? `요청문을 복사했어요 (${t.length.toLocaleString()}자). 클로드에 붙여넣으세요.` : '복사 실패 — [요청문 미리 보기]에서 직접 복사하세요.', !ok);
     },
     openClaude() { window.open('https://claude.ai/new', '_blank', 'noopener'); },
+    // ⚡ 집 PC 클로드로 바로 받기(v1.5.0): 요청문을 ONE LIFE 시트 스크립트(v39)에 맡기고 답을 받아 칸에 넣는다
+    async claudeRun() {
+      const k = el.dataset.k, path = el.dataset.p, stOf = () => $(`[data-cst="${k}"]`);
+      const say = (m) => { const st = stOf(); if (st) st.textContent = m; };
+      if (claudeJob.busy === k) { claudeJob.stop = true; say('멈추는 중…'); return; }
+      if (claudeJob.busy) return toast('다른 칸에서 클로드가 쓰는 중이에요. 끝나면 눌러 주세요.', true);
+      const t = PROMPTS[k]?.(); if (!t) return toast('요청문을 만들 수 없어요.', true);
+      let cfg; try { cfg = await oneLifeSheet(); } catch (err) { say('⚠️ ' + err.message); return toast(err.message, true); }
+      claudeJob.busy = k; claudeJob.stop = false; el.textContent = '⏹ 멈추기 (클로드가 쓰는 중)';
+      try {
+        const text = await claudeAskWait(cfg, t, '네이버 글쓰기 ' + k, say);
+        setPath(S, path, text); if (path.startsWith('posts.')) touchPost(); saveNow();
+        const ta = $(`textarea[data-b="${path}"]`);
+        if (ta) { ta.value = text; ta.dispatchEvent(new Event('input', { bubbles: true })); }
+        say(`✅ 받았어요 (${text.length.toLocaleString()}자). 아래 칸을 확인하고 다음 단계로 가세요.`);
+        toast('클로드 답을 칸에 넣었어요.');
+      } catch (err) { say('⚠️ ' + err.message + ' — ① 요청문 복사 → ② 클로드 열기로 쓸 수 있어요.'); toast(err.message, true); }
+      finally { claudeJob.busy = null; const b = $(`[data-a="claudeRun"][data-k="${k}"]`); if (b) b.textContent = '⚡ 클로드로 바로 받기'; }
+    },
     showPrompt() {
       const t = PROMPTS[el.dataset.k]?.() || '';
       $('#modal').innerHTML = `<div class="modal" data-a="bgClose"><div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">요청문 미리 보기 (${t.length.toLocaleString()}자)</h3><button class="b" data-a="closeModal">닫기</button></div><textarea readonly rows="24">${esc(t)}</textarea></div></div>`;
