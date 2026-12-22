@@ -114,3 +114,6 @@ td input,td select{padding:5px 7px;font-size:14px}
 details>summary{cursor:pointer}
 .kw-grade{font-weight:800}
 .grid2>*,.grid>*{min-width:0}
+
+/* 12-22: 좁은 폰에서 머리줄이 옆으로 밀리지 않게 */
+@media(max-width:420px){.top{gap:6px;padding:10px 12px}.top h1{font-size:16px;min-width:0;overflow:hidden;text-overflow:ellipsis}.top .saved{font-size:11px}}
