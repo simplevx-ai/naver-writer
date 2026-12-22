@@ -1,6 +1,6 @@
 'use strict';
 /* 네이버 글쓰기 도우미 — 클로드는 자료 조사·기획·초안, 사람은 사실 입력·승인·검수·발행 */
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7.0';
 const LS_KEY = 'ngw_state_v1';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -942,7 +942,8 @@ function sCheck(p) {
 
 /* ───────── ⑦ 네이버에 올리기 (사람이 직접) ───────── */
 function bodyWithNote(p) { return (p.body || '').trim() + (S.settings.aiNote && S.settings.aiNoteText ? '\n\n' + S.settings.aiNoteText : ''); }
-function inlineMd(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>'); }
+const EM = { key: 'font-size:19px;line-height:1.7;color:#C2410C;font-weight:bold', word: 'color:#C2410C;font-weight:bold', h2: 'font-size:24px;line-height:1.4;color:#1F3864;font-weight:bold;border-bottom:3px solid #E8590C;padding-bottom:4px;margin-top:28px', tip: 'font-size:16px;line-height:1.7;color:#1B5E20;font-weight:bold;background:#E8F5E9;border-left:5px solid #2E7D32;padding:12px 14px;margin:14px 0', warn: 'font-size:16px;line-height:1.7;color:#B71C1C;font-weight:bold;background:#FDECEA;border-left:5px solid #C62828;padding:12px 14px;margin:14px 0', q: 'font-size:16px;color:#1565C0;font-weight:bold' }; // 강조 모양 — 모든 블로그 공통(2026-12-23)
+function inlineMd(t, st) { return esc(t).replace(/\*\*(.+?)\*\*/g, st === '' ? '<b>$1</b>' : `<b><span style="${st || EM.word}">$1</span></b>`); }
 function toNaverHtml(p) {
   const L = bodyWithNote(p).split('\n'); const out = []; let tbl = [];
   const flush = () => {
@@ -956,8 +957,10 @@ function toNaverHtml(p) {
     const ph = l.match(/^\s*\[사진\s*(\d+)\]\s*$/);
     if (ph) { const k = +ph[1]; const x = curPhotos[k - 1]; out.push(`<p class="phmark" style="color:#e8590c;font-weight:bold">▶ 사진${k} 넣는 자리${x ? ` — ${esc(x.stage)}${x.caption ? ': ' + esc(x.caption) : ''}` : ''} (사진 넣고 이 줄은 지우기)</p>`); continue; }
     const h = l.match(/^\s*#{1,4}\s*(.+)$/);
-    if (h) { out.push(`<blockquote><p><b>${inlineMd(h[1])}</b></p></blockquote>`); continue; }
-    out.push(l.trim() ? `<p>${inlineMd(l)}</p>` : '<p><br></p>');
+    if (h) { out.push(`<blockquote><p><b><span style="${EM.h2}">${inlineMd(h[1].replace(/\*\*/g, ''))}</span></b></p></blockquote>`); continue; }
+    if (/^\s*(?:💡|⚠|✅|📌)/.test(l)) { const st = /^\s*⚠/.test(l) ? EM.warn : EM.tip; out.push(`<p style="${st}"><b><span style="${st.match(/color:#\w+/)[0]}">${inlineMd(l, '')}</span></b></p>`); continue; }
+    if (/^\s*(?:\*\*)?\s*Q\s*\d*\s*[.:：)]/.test(l)) { out.push(`<p><b><span style="${EM.q}">${inlineMd(l.replace(/\*\*/g, ''))}</span></b></p>`); continue; }
+    out.push(l.trim() ? `<p>${inlineMd(l, /^\s*(?:[-*•□☐✔]|\d+[.)])\s/.test(l) ? EM.word : EM.key)}</p>` : '<p><br></p>');
   }
   flush();
   return out.join('');
@@ -1289,7 +1292,7 @@ ${r.memo ? '내가 본 점: ' + r.memo + '\n' : ''}${(r.text || '').trim() ? '�
 [원고]
 제목: 
 본문:
-(소제목 줄은 ## 로 시작.${curPhotos.length ? ' 사진 자리는 [사진1]처럼 한 줄에 하나만, 사진 목록의 모든 사진을 순서대로 한 번씩.' : ' 사진 자리 표시는 넣지 마라.'} 강조는 **굵게**. 문단은 짧게. Q&A는 'Q. 질문' 줄 다음에 'A. 답' 줄.)
+(소제목 줄은 ## 로 시작.${curPhotos.length ? ' 사진 자리는 [사진1]처럼 한 줄에 하나만, 사진 목록의 모든 사진을 순서대로 한 번씩.' : ' 사진 자리 표시는 넣지 마라.'} 강조: 소제목마다 가장 중요한 문장 1개를 문장 전체로 **굵게**(크고 색 있는 글자가 됨, 2개 이상 금지). 꼭 알아둘 것은 '💡 ', 주의할 것은 '⚠️ '로 시작하는 한 줄. 문단은 짧게. Q&A는 'Q. 질문' 줄 다음에 'A. 답' 줄.)
 
 [해시태그]
 #태그 #태그
