@@ -1,6 +1,6 @@
 // 앱 화면 파일을 저장해 인터넷 없이도 열리게 한다. (글·사진 자료는 브라우저 안 저장소에 따로 있음)
-const CACHE = 'naver-writer-v1.7.0';
-const FILES = ['./', 'index.html', 'updater.js', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
+const CACHE = 'naver-writer-v1.7.1';
+const FILES = ['./', 'gate.js', 'index.html', 'updater.js', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
