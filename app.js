@@ -1,6 +1,6 @@
 'use strict';
 /* 네이버 글쓰기 도우미 — 클로드는 자료 조사·기획·초안, 사람은 사실 입력·승인·검수·발행 */
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.7.2';
 const LS_KEY = 'ngw_state_v1';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -282,8 +282,8 @@ async function claudeAskWait(cfg, prompt, app, say, ms = 20 * 60000) {
   while (Date.now() - t0 < ms) {
     await new Promise(r => setTimeout(r, 6000));
     if (claudeJob.stop) { try { await sheetCall(cfg, 'claudeGet', { id: a.id, cancel: true }); } catch { } throw new Error('멈췄어요'); }
-    let g; try { g = await sheetCall(cfg, 'claudeGet', { id: a.id }); } catch { continue; }
     const sec = Math.round((Date.now() - t0) / 1000);
+    let g; try { g = await sheetCall(cfg, 'claudeGet', { id: a.id }); } catch (e) { if (/연결 코드|비밀 키/.test(e.message)) throw e; say(`⚠️ 인터넷이 약해서 답을 확인하지 못했어요. 그대로 두면 이어서 받아요… ${sec}초`); continue; }
     if (g.status === '완료' && g.text) return g.text;
     if (g.status === '실패') throw new Error('집 PC 클로드가 못 썼어요: ' + (g.why || '이유 모름'));
     if (g.status === '취소') throw new Error('멈췄어요');
@@ -1131,7 +1131,7 @@ function shortsBox(p) {
     <div class="muted">주제와 글 요점을 쇼츠메이커 주문 칸에 채워서 열어요. 쇼츠메이커는 <b>집 PC에서 '화면열기_PC.bat'을 켠 뒤</b>에만 열려요. 폰에서는 [주제 복사]·[추가 요청 복사]로 옮기세요.</div>
     ${fld('주제 (200자까지)', `posts.${i}.shortTopic`)}
     ${fld('추가 요청 (500자까지)', `posts.${i}.shortExtra`, { type: 'area', rows: 6, count: 1 })}
-    <div class="row"><a class="btn b pri" id="shortsLink" href="${esc(url)}" target="_blank" rel="noopener">쇼츠메이커에 채워서 열기 ↗</a>
+    <div class="row">${/Android|iPhone|iPad/i.test(navigator.userAgent) ? '' : `<a class="btn b pri" id="shortsLink" href="${esc(url)}" target="_blank" rel="noopener">쇼츠메이커에 채워서 열기 ↗</a>`}
       <button class="b" data-a="cpShortTopic">주제 복사</button><button class="b" data-a="cpShortExtra">추가 요청 복사</button><button class="b sm" data-a="shortsReset">글에서 다시 뽑기</button></div>
   </details>`;
 }
@@ -1508,16 +1508,18 @@ document.addEventListener('click', async e => {
     openClaude() { window.open('https://claude.ai/new', '_blank', 'noopener'); },
     // ⚡ 집 PC 클로드로 바로 받기(v1.5.0): 요청문을 ONE LIFE 시트 스크립트(v39)에 맡기고 답을 받아 칸에 넣는다
     async claudeRun() {
-      const k = el.dataset.k, path = el.dataset.p, stOf = () => $(`[data-cst="${k}"]`);
+      const k = el.dataset.k, stOf = () => $(`[data-cst="${k}"]`);
       const say = (m) => { const st = stOf(); if (st) st.textContent = m; };
       if (claudeJob.busy === k) { claudeJob.stop = true; say('멈추는 중…'); return; }
       if (claudeJob.busy) return toast('다른 칸에서 클로드가 쓰는 중이에요. 끝나면 눌러 주세요.', true);
       const t = PROMPTS[k]?.(); if (!t) return toast('요청문을 만들 수 없어요.', true);
       let cfg; try { cfg = await claudeConn(); } catch (err) { say('⚠️ ' + err.message); A.clConnect(); return; }
+      let path = el.dataset.p; const ks = path.split('.'), item = Array.isArray(S[ks[0]]) ? S[ks[0]][+ks[1]] : null; // 기다리는 동안 앞의 글을 지우면 순서가 바뀌므로 글 자체를 기억
       claudeJob.busy = k; claudeJob.stop = false; el.textContent = '⏹ 멈추기 (클로드가 쓰는 중)';
       try {
         const text = await claudeAskWait(cfg, t, '네이버 글쓰기 ' + k, say);
-        setPath(S, path, text); if (path.startsWith('posts.')) touchPost(); saveNow();
+        if (item) { ks[1] = S[ks[0]].indexOf(item); if (ks[1] < 0) throw new Error('기다리는 동안 그 글이 지워져서 답을 넣지 않았어요.'); path = ks.join('.'); if (ks[0] === 'posts') item.updated = new Date().toISOString(); }
+        setPath(S, path, text); saveNow();
         const ta = $(`textarea[data-b="${path}"]`);
         if (ta) { ta.value = text; ta.dispatchEvent(new Event('input', { bubbles: true })); }
         say(`✅ 받았어요 (${text.length.toLocaleString()}자). 아래 칸을 확인하고 다음 단계로 가세요.`);
